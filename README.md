@@ -1,7 +1,5 @@
 # Tracen Academy running meet
 
-> **KK 换装独立验证** · [中文测试步骤、版本校验和预期结果](docs/kk-portable-validation.md)。本分支只发布源码和说明。直接试穿请向测试发起人私下取得 `KK-Wardrobe-Viewer.zip`，自备对应的原始角色卡和 zipmod。
-
 A single-player 3D racing and campus exploration game built in Godot and Blender. Enter the Academy and walk to its training oval. Choose eight rivals and run two laps on Grassland or Mudland.
 
 Download the public macOS or Windows build from [Tracen Academy v1.0.0](https://github.com/12chasse-neige/umamu-simulator/releases/tag/v1.0.0).
@@ -14,7 +12,7 @@ Use **Godot 4.7.2** with the Forward+ renderer and install **Git LFS** to fetch 
 
 ```sh
 git lfs install
-git clone --branch feature/kk-portable --single-branch https://github.com/Saitouhs/umamu-simulator.git
+git clone https://github.com/12chasse-neige/umamu-simulator.git
 cd umamu-simulator
 git lfs pull
 ```
@@ -50,7 +48,7 @@ Run directly toward a low barrier to vault it. One Academy day lasts **24 real m
 
 ### Optional local KK wardrobe
 
-Test **1003 and 1019** with the [Windows x64 fitting room](docs/kk-wardrobe.md), or press **Ctrl+J** in free exploration to apply an outfit. The separately supplied portable package includes Python and the stock garment library. The viewer edition also includes Godot. See the [independent test guide](docs/kk-portable-validation.md) for the correct branch, package checksums and expected results. Cards, mods, the stock library and generated assets stay outside Git.
+Open the [1003 fitting room](docs/kk-wardrobe.md) directly, or press **Ctrl+J** while exploring to preview and apply an outfit. The standalone source export needs no campus scene. The character card, mods, local Unity toolchain and generated assets stay outside Git.
 
 ## Background music
 
