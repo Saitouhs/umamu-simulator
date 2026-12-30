@@ -74,12 +74,14 @@ func open(current_path: String) -> void:
 
 	_choices.clear()
 	var paths := Roster.paths()
-	if not _initial_path.is_empty() and _initial_path not in paths:
+	if not _initial_path.is_empty() and _initial_path != Runner.KK_CHARACTER and _initial_path not in paths:
 		paths.append(_initial_path)
 	for path in paths:
 		_add_choice(path)
 	_add_choice("")
-	if _choices.item_count == 1:
+	if _initial_path == Runner.KK_CHARACTER:
+		_show_status("1003   ·   KK     /     Ctrl + J")
+	elif _choices.item_count == 1:
 		_show_status("No local character models installed.")
 	else:
 		_show_status("")

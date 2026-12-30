@@ -28,6 +28,7 @@ const STUCK_DELAY := 1.0
 const OVERLAP_INSET := 0.04
 const ESCAPE_DISTANCE := 0.18
 const FALL_LIMIT := -15.0
+const KK_CHARACTER := "local://wardrobe/1003"
 const DEFAULT_CHARACTER := RunnerPose.RunnerClip.DEFAULT_CHARACTER
 
 enum ClimbState { INACTIVE, ENTER, SCALE, EXIT }
@@ -55,6 +56,7 @@ var overlap_count := 0
 var motion: RunnerPose
 var active_character_path := ""
 var _character_model: Node3D
+var _kk_actor: RefCounted
 var control := Locomotion.new()
 var race := Race.new()
 var competition := false
@@ -120,7 +122,6 @@ func change_character(path: String) -> bool:
 	if path == active_character_path:
 		return true
 	var model: Node3D
-	var driver: RunnerPose
 	if not path.is_empty():
 		if not ResourceLoader.exists(path, "PackedScene"):
 			return false
@@ -132,6 +133,15 @@ func change_character(path: String) -> bool:
 		if model == null:
 			instance.free()
 			return false
+	if not _replace_model(model, path):
+		return false
+	_kk_actor = null
+	return true
+
+
+func _replace_model(model: Node3D, path: String) -> bool:
+	var driver: RunnerPose
+	if model:
 		facing.add_child(model)
 		for node in model.find_children("*", "AnimationPlayer", true, false):
 			var animation := node as AnimationPlayer
@@ -139,7 +149,8 @@ func change_character(path: String) -> bool:
 			animation.active = false
 		var skeletons := model.find_children("*", "Skeleton3D", true, false)
 		driver = RunnerPose.new()
-		if skeletons.is_empty() or not driver.bind(skeletons[0] as Skeleton3D, facing, model, path):
+		var clip_path := "" if path == KK_CHARACTER else path
+		if skeletons.is_empty() or not driver.bind(skeletons[0] as Skeleton3D, facing, model, clip_path):
 			facing.remove_child(model)
 			model.queue_free()
 			return false
@@ -160,7 +171,47 @@ func change_character(path: String) -> bool:
 	return true
 
 
+# Keep the optional wardrobe out of the normal roster and race session.
+func _equip_kk(actor: RefCounted, draft: Dictionary) -> bool:
+	if competition or computer_controlled or movement_locked or not actor.slots.valid(draft):
+		return false
+	if actor == _kk_actor and _character_model != null:
+		return _character_model.get_meta(&"kk_slots").commit(draft)
+	var original: Dictionary = actor.slots.current
+	actor.slots.current = draft.duplicate(true)
+	var model: Node3D = actor.instantiate(true)
+	if not model or not _replace_model(model, KK_CHARACTER):
+		actor.slots.current = original
+		return false
+	_kk_actor = actor
+	return true
+
+
+func _wardrobe_key(event: InputEventKey) -> bool:
+	if not event.pressed or event.echo or competition or computer_controlled or movement_locked:
+		return false
+	if event.ctrl_pressed and event.physical_keycode == KEY_J:
+		mouse_motion = Vector2.ZERO
+		var room := load("res://game/wardrobe/room.gd") as GDScript
+		room.show_over(self, _kk_actor, _equip_kk)
+		return true
+	if _kk_actor == null or event.ctrl_pressed or event.alt_pressed:
+		return false
+	match event.physical_keycode:
+		KEY_J, KEY_0:
+			var step := 0 if event.physical_keycode == KEY_0 else (-1 if event.shift_pressed else 1)
+			_character_model.get_meta(&"kk_slots").cycle(step)
+		KEY_F5:
+			_kk_actor.reload_head(_character_model)
+		_:
+			return false
+	return true
+
+
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and _wardrobe_key(event):
+		get_viewport().set_input_as_handled()
+		return
 	if event.is_action_pressed(&"ui_cancel"):
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 		mouse_motion = Vector2.ZERO

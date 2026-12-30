@@ -1,0 +1,246 @@
+## One local catalogue shared by the player and the fitting room.
+## Imported garment scenes are temporary. Cache only the meshes and named skin.
+extends RefCounted
+
+const N := 9
+var folder := ""
+var data: Dictionary
+var current: Dictionary
+var _assets := {}
+var _masks := {}
+var _verified := {}
+
+
+static func _read(path: String) -> Dictionary:
+	if not FileAccess.file_exists(path):
+		return {}
+	var value: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+	return value if value is Dictionary else {}
+
+
+func _verified_file(desc: Dictionary, suffix: String) -> String:
+	var file := str(desc.get("file", ""))
+	if not file.is_valid_filename() or file != file.get_file() or not file.ends_with(suffix):
+		return ""
+	var path := folder.path_join(file)
+	if _verified.get(file, "") != str(desc.get("sha256", "missing")):
+		if not FileAccess.file_exists(path) or str(desc.get("sha256","")).length() != 64:
+			return ""
+		if FileAccess.get_sha256(path) != desc.sha256:
+			return ""
+		_verified[file] = desc.sha256
+	return path
+
+
+func load_catalog(root: String) -> bool:
+	var active := _read(root.path_join("active.json"))
+	var id := str(active.get("revision",""))
+	if active.get("schema") != 1 or id.length() != 16 or not id.is_valid_hex_number(false):
+		return false
+	folder = root.path_join(id)
+	var catalog := folder.path_join("catalog.json")
+	if not FileAccess.file_exists(catalog) or FileAccess.get_sha256(catalog).left(16) != id:
+		return false
+	data = _read(catalog)
+	if data.get("schema") != 1 or data.get("actor") != "1003_09_h00" or not data.get("items") is Dictionary:
+		return false
+	if not data.get("presets") is Array or data.presets.is_empty() or data.get("slots",[]).size() != N:
+		return false
+	if not data.get("body") is Dictionary or _verified_file(data.body, ".glb").is_empty():
+		return false
+	if not _embedded(folder.path_join(data.body.file)):
+		return false
+	for k: String in data.items:
+		var item: Dictionary = data.items[k]
+		if not item.get("options") is Array or not item.get("meshes") is Array or item.meshes.is_empty():
+			return false
+		if item.get("file") != k + ".glb" or not k.is_valid_filename() or "o_body_a" in item.meshes:
+			return false
+		for index in item.options.size():
+			item.options[index] = int(item.options[index])
+		if item.has("from_card"):
+			if not item.from_card is Array:
+				return false
+			for index in item.from_card.size():
+				var coordinate: int = int(item.from_card[index])
+				if coordinate<0 or coordinate>6 or coordinate!=item.from_card[index]:
+					return false
+				item.from_card[index] = coordinate
+	for i in data.presets.size():
+		if not valid(preset(i)):
+			return false
+	current = preset(0)
+	return true
+
+
+func preset(index: int) -> Dictionary:
+	var row: Dictionary = data.presets[index]
+	return {"items": row.items.duplicate(), "hidden": int(row.hidden), "shoe": int(row.shoe), "preset": index}
+
+
+func choices(slot: int) -> Array[String]:
+	var result: Array[String] = []
+	for key: String in data.items:
+		if slot in data.items[key].options:
+			result.append(key)
+	return result
+
+
+func valid(state: Dictionary) -> bool:
+	if not state.get("items") is Array or state.items.size() != N or not state.get("shoe") in [7, 8]:
+		return false
+	if not state.get("hidden") is int or state.hidden < 0 or state.hidden >= (1 << N):
+		return false
+	for i in N:
+		if not state.items[i] is String:
+			return false
+		var k: String = state.items[i]
+		if not data.items.has(k) or i not in data.items[k].options:
+			return false
+	return true
+
+
+func title(state: Dictionary) -> String:
+	var idx: int = int(state.get("preset", -1))
+	return data.presets[idx].label if idx >= 0 and idx < data.presets.size() else "自选搭配"
+
+
+func resolve(state: Dictionary) -> Dictionary:
+	var visible := (511 & ~int(state.hidden)) & ~(1 << (15 - int(state.shoe)))
+	var top: Dictionary = data.items[state.items[0]]
+	var bot: Dictionary = data.items[state.items[1]]
+	var inside: Dictionary = data.items[state.items[2]]
+	var blocked := {}
+	if visible & 1:
+		if top.get("whole",false):
+			blocked[1] = "连衣装"
+		if top.get("no_inner",false):
+			blocked[2] = "随上衣"
+	if visible & 2 and not blocked.has(1) and bot.get("covers_shorts",false):
+		blocked[3] = "随下装"
+	if visible & 4 and not blocked.has(2) and inside.get("no_shorts",false):
+		blocked[3] = "随内搭"
+	for slot: int in blocked:
+		visible &= ~(1 << slot)
+	var hem := ""
+	if visible & 2:
+		hem = str(bot.fit)
+	elif visible & 1:
+		hem = str(top.fit)
+	return {"visible":visible,"blocked":blocked,"fit":hem}
+
+
+func mask(row: Dictionary, key: String) -> Texture2D:
+	if not row.has(key):
+		return null
+	var desc: Dictionary = row[key]
+	if not _masks.has(desc.file):
+		var path := _verified_file(desc,".png")
+		if path.is_empty():
+			return null
+		var image := Image.load_from_file(path)
+		if not image or image.is_empty():
+			return null
+		_masks[desc.file] = ImageTexture.create_from_image(image)
+	return _masks[desc.file]
+
+
+func meshes(key: String, rig: Skeleton3D) -> Array:
+	if _assets.has(key):
+		return _assets[key]
+	var row: Dictionary = data.items[key]
+	var path := _verified_file(row,".glb")
+	if path.is_empty() or not _embedded(path):
+		return []
+	var doc := GLTFDocument.new()
+	var state := GLTFState.new()
+	state.handle_binary_image = GLTFState.HANDLE_BINARY_IMAGE_MODE_EMBED_AS_UNCOMPRESSED
+	if doc.append_from_file(path,state) != OK:
+		return []
+	var temp := doc.generate_scene(state) as Node3D
+	if not temp:
+		return []
+	var parts := _bind_parts(temp,rig,row)
+	temp.free()
+	if not parts.is_empty():
+		_assets[key] = parts
+	return parts
+
+
+static func _embedded(path: String) -> bool:
+	var file := FileAccess.open(path,FileAccess.READ)
+	if not file or file.get_32() != 0x46546c67 or file.get_32() != 2 or file.get_32() != file.get_length():
+		return false
+	var length := file.get_32()
+	if file.get_32() != 0x4e4f534a or length > file.get_length()-20:
+		return false
+	var doc: Variant = JSON.parse_string(file.get_buffer(length).get_string_from_utf8())
+	if not doc is Dictionary or doc.has("animations") or doc.has("cameras") or doc.has("extensionsRequired"):
+		return false
+	for group in ["images","buffers"]:
+		for element: Dictionary in doc.get(group,[]):
+			if element.has("uri"):
+				return false
+	return true
+
+
+static func _bind_parts(temp: Node3D, rig: Skeleton3D, row: Dictionary) -> Array:
+	var sources := temp.find_children("*","Skeleton3D",true,false)
+	if sources.size() != 1:
+		return []
+	var source := sources[0] as Skeleton3D
+	var bindings := {}
+	var parts := []
+	for piece: MeshInstance3D in temp.find_children("*","MeshInstance3D",true,false):
+		var original := piece.skin
+		if not piece.mesh or not original or piece.name == &"o_body_a":
+			return []
+		if not bindings.has(original):
+			var skin := Skin.new()
+			for i in original.get_bind_count():
+				var name := original.get_bind_name(i)
+				if name == &"" and original.get_bind_bone(i) >= 0:
+					name = source.get_bone_name(original.get_bind_bone(i))
+				var joint := rig.find_bone(name)
+				if joint < 0 or not rig.get_bone_global_rest(joint).is_equal_approx(source.get_bone_global_rest(source.find_bone(name))):
+					return []
+				skin.add_named_bind(name,original.get_bind_pose(i))
+			bindings[original] = skin
+		parts.append({"mesh":piece.mesh,"skin":bindings[original],"name":str(piece.name)})
+	return parts if parts.size() == row.meshes.size() else []
+
+
+# A single explicit, local bookmark. No changes to the game's general wardrobe
+# preferences. Reject stale IDs after a library rollback before showing it.
+func _bookmark() -> String:
+	if "--wardrobe-test" in OS.get_cmdline_user_args():
+		var folder := OS.get_environment("KK_EVIDENCE")
+		if folder.is_empty():
+			return ""
+		return folder.path_join("test-look.json")
+	return "user://kk-wardrobe-look.json"
+
+
+func save_look(value: Dictionary) -> bool:
+	var path := _bookmark()
+	if path.is_empty() or not valid(value):
+		return false
+	var file := FileAccess.open(path+".new",FileAccess.WRITE)
+	if not file:
+		return false
+	file.store_string(JSON.stringify({"schema":1,"actor":data.actor,"items":value.items,"shoe":value.shoe,"hidden":value.hidden}))
+	file.flush()
+	var ok := file.get_error() == OK
+	file.close()
+	return ok and DirAccess.rename_absolute(path+".new",path) == OK
+
+
+func saved_look() -> Dictionary:
+	var path := _bookmark()
+	var look := _read(path) if not path.is_empty() else {}
+	if look.get("schema") != 1 or look.get("actor") != data.actor or (look.get("shoe") != 7 and look.get("shoe") != 8):
+		return {}
+	if not (look.get("hidden") is int or look.get("hidden") is float):
+		return {}
+	var state := {"items":look.get("items"),"shoe":int(look.shoe),"hidden":int(look.hidden),"preset":-1}
+	return state if valid(state) else {}

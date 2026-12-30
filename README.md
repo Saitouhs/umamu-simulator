@@ -46,6 +46,10 @@ The game starts in Simplified Chinese. Use **中文 / EN** on the login panel to
 
 Run directly toward a low barrier to vault it. One Academy day lasts **24 real minutes**. Press **T** to skip to the next lighting preset. Installed roster characters wander outdoors and inside the Academy, including the library, residences, gym, dining arcade, faculty pavilions and grandstand. They choose their next destination as they walk and use doors, stairs and connecting passages. You can bump into residents as they walk. Their name labels are hidden by default. Campus residents require installed character models. Character switching keeps your position and camera angle. Follow the signs around the academy wing to the outer rail opening. The training oval has its own timed practice lap. [Development roadmap](docs/develop-plan.md)
 
+### Optional local KK wardrobe
+
+Open the [1003 fitting room](docs/kk-wardrobe.md) directly, or press **Ctrl+J** while exploring to preview and apply an outfit. The standalone source export needs no campus scene. The character card, mods, local Unity toolchain and generated assets stay outside Git.
+
 ## Background music
 
 Put local tracks in `design/music/` or in any folder beneath it. The main menu and campus share a shuffle that plays each selected track from beginning to end. It skips tracks under 30 seconds, edits labeled `gamesize`, `game size` or `short`, the `01-race/` and `06-stingers/` folders, and the race-entry cue. Dedicated cues pause the ambient track during a meet. It resumes from the same position when you return to campus. The game loads Ogg Vorbis, MP3 and WAV files directly. To use a FLAC source, convert it before adding it to the library.
