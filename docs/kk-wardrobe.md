@@ -4,6 +4,8 @@
 
 ## 直接使用
 
+首次参加测试请先看[独立验证步骤与压缩包校验值](kk-portable-validation.md)。本仓库只提供源码、测试和说明。完整便携包由发起人私下提供。
+
 1. 选择一个可写目录，完整解压 `KK-Wardrobe-Viewer.zip` 或 `KK-Converter.zip`。两者选其一即可。前者内含 Godot 4.7.2 试衣间，后者只输出资源。
 2. 双击 `KK衣柜.exe`。选择存有 zipmod 的本机目录和原卡 PNG。也可选择整个 KK 安装目录，或将目录、原卡拖进窗口。改文件名不影响识别，截图、缩略图和重新导出的 PNG 可能已丢失卡片数据。
 3. 点击「转换并试穿」或「开始转换」。生成结果在 `Data/Packages/<编号>/`。迁移结果时保留整个目录，包括 `receipt.json`、`head.json`、`heads/` 和 `slots/`。
