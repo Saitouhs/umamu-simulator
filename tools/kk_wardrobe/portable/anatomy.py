@@ -179,6 +179,8 @@ def portrait(r,palette):
         parts.append(spec)
     # The hair follows the shaped upper face, including its scale and origin.
     hair_parent=next((poses[k] for k,(n,*_) in tree.items() if n=="cf_J_FaceUp_ty"),IDENTITY)
+    # A nonzero KK hair ID can still be a no-hair placeholder.
+    face_parts=len(parts)
     # Each hair slot has its own GUID and authored transform.
     for index,part in enumerate(raw["hair"]["parts"]):
         row=r.row(101+index,part["id"],role="hair"+(str(index) if index else ""))
@@ -213,6 +215,7 @@ def portrait(r,palette):
                     surface["opacity"]=.09
                 spec["materials"].append(surface)
             parts.append(spec)
+    raw["native_hair"]=len(parts)>face_parts
     return parts,anchors
 
 

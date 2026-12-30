@@ -11,13 +11,13 @@ from zipfile import ZipFile
 import lz4.block
 import msgpack
 
-from portable.assets import Stream, _Pages, _expand
+from portable.assets import Archive, Stream, _Pages, _expand
 from portable.card import BODY_PLUGIN, RESOLVER, Invalid, decode, reference
-from portable.identities import relative, resolve
+from portable.identities import relative, resolve, thumbnail_alias
 from portable.pixels import png
 from portable.png_image import decode as decode_texture, header
 from portable.rig import IDENTITY, Rig, surface_normals
-from portable.attire import fill_weight_gaps
+from portable.attire import fill_weight_gaps, uniform_hair
 from portable.sources import MissingMods
 from portable.resources import Resources
 from portable.remap import unqualified
@@ -137,6 +137,30 @@ class GeneralCard(TestCase):
             decode(sample(additions={"moreAccessories": [1, {"additionalAccessories": "<!DOCTYPE x>"}]}))
 
 
+class UniformHair(TestCase):
+    @staticmethod
+    def part(token, socket="a_n_headtop", kind=122, guid="example", hide=False, custom=False):
+        return (token, dict(type=kind,parentKey=socket),
+                dict(Name=token or "",Parent="a_n_headside",_guid=guid), hide, custom)
+
+    def test_opaque_multipart_wig_and_unrelated_accessories(self):
+        entries = [self.part("piece1"), self.part("piece2",kind=123),
+                   self.part("wig_display", "a_n_back", custom=True),
+                   self.part("hair_color", "a_n_wrist_L"), self.part("tie", "a_n_neck",124),
+                   self.part("props", "a_n_megane",123), self.part("piece2",kind=123)]
+        self.assertEqual(uniform_hair(entries,False), (["piece1","piece2"],False))
+        self.assertEqual(uniform_hair(entries,True), ([],False))
+        self.assertEqual(uniform_hair(entries+[self.part(None,hide=True)],True),
+                         (["piece1","piece2"],True))
+
+    def test_base_hair_with_extensions_but_no_swim_cap(self):
+        cap = self.part("cap",guid="stock",hide=True)
+        entries = [cap, self.part("fringe",custom=True), self.part("pin","a_n_hair_pin",121),
+                   self.part("付け毛",kind=123), self.part("custom_hair","",hide=True)]
+        self.assertEqual(uniform_hair([cap],True), ([],False))
+        self.assertEqual(uniform_hair(entries,True), (["fringe","pin","付け毛","custom_hair"],True))
+
+
 class LocalMods(TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
@@ -206,6 +230,38 @@ class LocalMods(TestCase):
         (self.abdata/"chara").mkdir()
         (self.abdata/source).write_bytes(b"fixture")
         self.assertNotIn("common", self.find()[1])
+
+    def test_only_material_thumbnail_aliases_are_optional(self):
+        self.assertTrue(thumbnail_alias("ColorMaskAB", "CHARA/Thumb.unity3d"))
+        self.assertFalse(thumbnail_alias("MainAB", "chara/thumb.unity3d"))
+        self.assertFalse(thumbnail_alias("MainTexAB", "chara/pack/thumb.unity3d"))
+        with self.assertRaises(Invalid):
+            thumbnail_alias("MainTexAB", "../chara/thumb.unity3d")
+
+    def test_thumbnail_alias_is_not_a_shared_material_library(self):
+        alias = r"Chara\THUMB.unity3d"
+        self.write("hair.zipmod", depends=alias)
+        for name in ("one", "two"):
+            self.write(name+".zipmod", name, ids=(), bundle="chara/thumb.unity3d")
+        info, selected, paths, *_ = self.find()
+        self.assertEqual(set(selected), {"author.hair"})
+        # Both providers could also be selected independently by this card.
+        paths.update({g: self.mods/(g+".zipmod") for g in ("one", "two")})
+        assets = Resources(self.abdata, {}, info, paths)
+        row = dict(assets.rows["author.hair",101,19], _guid="author.hair", MainTex="hair")
+        seen = []
+        class Bundle:
+            def image(self, name, **opts):
+                return name
+        def lookup(source, guid):
+            seen.append((source, guid))
+            return Bundle()
+        assets.book = lookup
+        self.assertEqual(assets.image(row,"MainTex"), "hair")
+        self.assertEqual(seen, [("chara/hair.unity3d", "author.hair")])
+        assets.members["author.hair"]["abdata/chara/thumb.unity3d"] = "local"
+        self.assertEqual(assets.image(row,"MainTex"), "hair")
+        self.assertEqual(seen[-1], (alias, "author.hair"))
 
     def test_body_only_pack_and_no_mod_card(self):
         body = ("<body><guid>example.body</guid><oo_base><file>chara/my.unity3d</file>"
@@ -347,6 +403,49 @@ class ExtensionData(TestCase):
 
 
 class NativeBuffers(TestCase):
+    @staticmethod
+    def atlas(w,h,painter=None,texels=b"",space=1):
+        archive = Archive.__new__(Archive)
+        archive.identity=("fixture.mod","chara/test.unity3d")
+        archive.later_textures=False
+        archive.painter=painter
+        archive.notes=[]
+        stream = Stream(block(b"body")+struct.pack("<4I",w,h,len(texels),5)+bytes(36)+
+                        struct.pack("<I",space)+block(texels))
+        return archive,stream
+
+    def test_texture_dimensions_rejected_before_reading_pixel_data(self):
+        for size in [(0,2),(8193,1),(2049,8192),(4097,4096)]:
+            archive,stream=self.atlas(*size)
+            with self.assertRaisesRegex(Invalid,rf"fixture.mod.*test.unity3d.*body.*{size[0]}×{size[1]} fmt=5"):
+                archive.pixels(stream)
+
+    @skipUnless(sys.platform=="win32", "Direct3D 11 WARP")
+    def test_long_atlas_argb_alpha_and_mask_colour_space(self):
+        from portable.paint import Painter, fit_texture
+        with Painter(software=True) as painter:
+            for srgb in (False,True):
+                # Same height and ARGB32 format as a long body atlas.
+                data = bytes([66,46,126,218])*(4*3072)+bytes([239,173,70,33])*(4*3072)
+                archive,stream=self.atlas(4,6144,painter,data,int(srgb))
+                w,h,kind,space,pixels=archive.pixels(stream)
+                self.assertEqual((w,h,kind,space), (2,3072,4,srgb))
+                self.assertEqual(len(pixels),w*h*4)
+                for sample,color in ((pixels[:4],(46,126,218,66)),(pixels[-4:],(173,70,33,239))):
+                    self.assertTrue(all(abs(a-b)<=1 for a,b in zip(sample,color)))
+                self.assertIn("4×6144 fmt=5",archive.notes[0])
+            with self.assertRaisesRegex(Invalid,"fixture.mod.*body"):
+                archive,stream=self.atlas(2048,6144,painter,bytes(4))
+                archive.pixels(stream)
+            red = struct.pack("<HHI",0xf800,0,0)
+            green = struct.pack("<HHI",0x07e0,0,0)
+            image=fit_texture((5,6144,10,False,(red+green)*1536),painter,"BC1")
+            self.assertEqual(image[:4],(2,3072,4,False))
+            # Ignore the three padding texels on the right edge.
+            self.assertEqual(image[4][0],255)
+            self.assertGreater(image[4][4],180)
+
+
     def test_unityfs_cross_block_reads_and_bounds(self):
         b = b"bcde"*200
         middle = lz4.block.compress(b, store_size=False)
@@ -384,6 +483,22 @@ class NativeBuffers(TestCase):
         broken[-1] ^= 128
         with self.assertRaisesRegex(Invalid, "校验"):
             header(bytes(broken))
+
+    @skipUnless(sys.platform=="win32", "Windows Imaging Component and Direct3D 11 WARP")
+    def test_long_png_preserves_orientation_and_stays_inside_budget(self):
+        from portable.paint import Painter
+        colors = b"\xff\x00\x00\xff"*(4*4096)+b"\x00\xff\x00\x80"*(4*4096)
+        raw = png(4,8192,colors,4)
+        notes = []
+        with Painter(software=True) as painter:
+            image = decode_texture(raw,painter=painter,label="fixture",notes=notes)
+            self.assertEqual(image[:4],(2,4096,4,True))
+            self.assertEqual(image[4][:4],colors[:4])
+            self.assertEqual(image[4][-4:],colors[-4:])
+            self.assertEqual(len(notes),1)
+            self.assertIn("fixture",notes[0])
+            with self.assertRaisesRegex(Invalid,"fixture.*8193×4"):
+                decode_texture(png(8193,4,bytes(8193*4*4),4),painter=painter,label="fixture")
 
     def test_collapsed_body_joint_keeps_position_but_not_zero_normals(self):
         from unittest.mock import patch

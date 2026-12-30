@@ -224,6 +224,33 @@ def display_bits(hidden,shoe,top,lower,inside):
     return visible
 
 
+def uniform_hair(entries, native):
+    """Choose a single coordinate's hair, including multipart accessory wigs."""
+    # Dummy head items may deliberately suppress a full set of base hair.
+    bald=any(hide and not key for key,_,_,hide,_ in entries)
+    keep=[]
+    suppress=False
+    for key,part,row,hide,customized in entries:
+        if not key:
+            continue
+        socket=part.get("parentKey") or row.get("Parent","")
+        if not socket.startswith(("a_n_hair","a_n_head")):
+            continue
+        # Trust the actual mount over the listed category: KK accessories
+        # can be moved to arbitrary bones. Never bring along a wrist prop,
+        # glasses, tail or a bag just because it shares a mod with the hair.
+        hair=socket.startswith("a_n_hair") or part["type"]==121 or customized
+        if not hair and row["_guid"]!="stock":
+            # Full wigs may have opaque names and no HairAccessoryCustomizer
+            # record. When the head has no base hair retain its head assembly.
+            description=" ".join(row.get(f,"") for f in ("Name","MainData","MainAB")).casefold()
+            hair=not native or bald or any(s in description for s in ("hair","髪","付け毛","ヘア","发型","髮"))
+        if hair and key not in keep:
+            keep.append(key)
+            suppress |= hide
+    return keep, bool(keep) and (bald or suppress)
+
+
 def plan(r,palette,blocks,anchors,report):
     info=r.info
     templates=r.db["garments"]
@@ -231,6 +258,7 @@ def plan(r,palette,blocks,anchors,report):
     requirements={k:(stock[k],[]) for k in DEFAULT}
     presets=[dict(label="KK 默认校服",items=list(DEFAULT),shoe=8,hidden=48,extras=[])]
     extras={}
+    hair_sets={}
     variant_keys={}
     body_mounts=False
     for coord,raw in zip(info["coordinates"],blocks,strict=True):
@@ -287,6 +315,7 @@ def plan(r,palette,blocks,anchors,report):
         require(all(not visible&(1<<j) or requirements[k][0]["meta"]["native"]==coord["ids"][j]
                     for j,k in enumerate(keys)),"原卡显隐和资源编号不匹配")
         adornments=[]
+        mounted=[]
         hide_hair=False
         for slot,part in enumerate(info["_parts"]["accessories"][i]):
             if part["type"] in (-1,120):
@@ -297,8 +326,10 @@ def plan(r,palette,blocks,anchors,report):
                 anchors.update(body_anchors(r))
                 body_mounts=True
             row=r.row(part["type"],part["id"],coordinate=i,part=slot)
-            hide_hair|=row.get("HideHair")=="1" and part["type"]==122
+            hide=row.get("HideHair")=="1" and part["type"]==122
+            hide_hair|=hide
             if row.get("MainData")=="p_dummy":
+                mounted.append((None,part,row,hide,False))
                 continue
             token="acc-"+stamp([part,row["_guid"],row["ID"],variant(info,2,i,slot)])[:16]
             if token not in extras:
@@ -308,6 +339,18 @@ def plan(r,palette,blocks,anchors,report):
                 extras[token]=(label,pieces)
             if token not in adornments:
                 adornments.append(token)
+            customized=(i,slot) in info["_parts"].get("hair_options",{})
+            mounted.append((token,part,row,hide,customized))
+        hair,hidden_base=uniform_hair(mounted,info["_parts"]["native_hair"])
+        if hair:
+            hair_sets[i]=(hair,hidden_base)
         presets.append(dict(label=coord["name"]+"  ·  原卡",items=keys,hidden=hidden,shoe=info["shoe"],
                             coordinate=i,ids=coord["ids"],block=coord["sha256"],native_visible=visible,extras=adornments,hide_hair=hide_hair))
+    source=info["selected"]
+    if source not in hair_sets and not info["_parts"]["native_hair"] and hair_sets:
+        # Some cards only put a wig on the first everyday coordinate.
+        source=next(iter(hair_sets))
+    if source in hair_sets:
+        hair,hidden_base=hair_sets[source]
+        presets[0].update(extras=hair,hide_hair=hidden_base,hair_coordinate=source)
     return [(k,*v) for k,v in requirements.items()],presets,extras

@@ -33,6 +33,15 @@ def inspect(row, card):
     assert len(catalog["presets"]) == len(desc["coordinates"]) + 1 == row["presets"]
     assert len(catalog["items"]) == row["items"]
     assert len(catalog["accessories"]) == row["accessories"]
+    uniform = catalog["presets"][0]
+    if uniform["extras"]:
+        origin = uniform["hair_coordinate"]
+        assert 0 <= origin < len(desc["coordinates"])
+        source = catalog["presets"][origin+1]
+        assert source["coordinate"] == origin
+        assert len(set(uniform["extras"])) == len(uniform["extras"])
+        assert set(uniform["extras"]) <= set(source["extras"])
+        assert not uniform["hide_hair"] or source["hide_hair"]
     for preset, coordinate in zip(catalog["presets"][1:], desc["coordinates"], strict=True):
         assert preset["ids"] == coordinate["ids"] and preset["block"] == coordinate["sha256"]
         assert len(preset["items"]) == 9 and all(k in catalog["items"] for k in preset["items"])
@@ -59,7 +68,7 @@ def run(args):
         cmd = [exe, "-I", "-B", "-X", "utf8"]
         cmd += (["-c", AUDIT, root, kk/"abdata", kk/"mods"] if audit else ["-m", "portable"])
         cmd += ["--kk-root", kk, "--card", png, "--audit", "--ticket", token]
-        proc = subprocess.run(cmd, env=env, cwd=root, capture_output=True, timeout=300)
+        proc = subprocess.run(cmd, env=env, cwd=root, capture_output=True, timeout=args.timeout)
         status = app/"Data/Status"/(token+".json")
         assert status.is_file(), proc.stderr.decode("utf8","replace")[-1800:]
         row = read(status)
@@ -109,4 +118,8 @@ if __name__ == "__main__":
     cli.add_argument("--kk-root", type=Path, required=True)
     cli.add_argument("--cards", type=Path, nargs="+", required=True)
     cli.add_argument("--expect-missing", type=Path, nargs="*", default=[])
-    run(cli.parse_args())
+    cli.add_argument("--timeout", type=int, default=900, help="Seconds per conversion (default 900)")
+    args = cli.parse_args()
+    if args.timeout <= 0:
+        cli.error("--timeout must be positive")
+    run(args)

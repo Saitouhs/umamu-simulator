@@ -37,7 +37,8 @@ static func apply(model: Node3D, world: bool) -> void:
 	# The rendering server resolves the next pass while retiring its surfaces.
 	var painted: Array[ShaderMaterial] = []
 	for part: MeshInstance3D in model.find_children("*","MeshInstance3D",true,false):
-		if _family(str(part.name)) in [3,8]:
+		# A replacement wig can itself use a cf_hair or M_Hair mesh name.
+		if not part.has_meta(&"kk_slot") and _family(str(part.name)) in [3,8]:
 			part.visible = not model.get_meta(&"kk_hide_hair",false)
 		if not part.mesh:
 			continue

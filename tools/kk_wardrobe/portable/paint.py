@@ -122,11 +122,42 @@ def _own(stack, handle):
     return handle
 
 
+# A long atlas can fit the old 4096-square pixel budget. Never raise the
+# working/output limit or let a large header alone authorize an allocation.
+MAX_SIDE = 4096
+
+
+def valid_source(w,h):
+    return 0<w<=2*MAX_SIDE and 0<h<=2*MAX_SIDE and w*h<=MAX_SIDE**2
+
+
+def fit_texture(image,painter,label,notes=None):
+    w,h,kind,srgb,pixels=image
+    if max(w,h)<=MAX_SIDE:
+        return image
+    require(valid_source(w,h) and painter is not None, "无法缩小纹理 · "+label)
+    # One mip step. Linear sampling averages the four texels in linear
+    # colour space for sRGB sources and preserves data channels for masks.
+    size=max(1,w//2),max(1,h//2)
+    if kind in (10,12,25):
+        # Partial compressed blocks have padding which isn't part of the UVs.
+        image=((w+3)&~3,(h+3)&~3,kind,srgb,pixels)
+    try:
+        data=painter.render(image,output_size=size,output_srgb=srgb,source_size=(w,h))
+    except Invalid as exc:
+        raise Invalid(str(exc)+" · "+label) from exc
+    if notes is not None:
+        message=f"长贴图已缩小至 {size[0]}×{size[1]} · {label}"
+        if message not in notes:
+            notes.append(message)
+    return *size,4,srgb,data
+
+
 def fmt_image(im):
     w,h,kind,srgb,pixels=im
     if kind in (1,5,14,63):
         n=w*h
-        require(0<w<=4096 and 0<h<=4096 and len(pixels)>=n*(1 if kind in (1,63) else 4),
+        require(valid_source(w,h) and len(pixels)>=n*(1 if kind in (1,63) else 4),
                 "KK 贴图尺寸或数据长度有误")
         if kind in (1,63):
             raw=bytearray(b"\xff"*4*n)
@@ -213,7 +244,7 @@ class Painter(ExitStack):
         if kind in (1,5,14,63):
             # Also normalize masks/patterns supplied as secondary textures.
             w,h,kind,srgb,pixels = fmt_image(image)
-        require(kind in (3,4,10,12,25) and 0<w<=4096 and 0<h<=4096,
+        require(kind in (3,4,10,12,25) and valid_source(w,h),
                 "不支持的 KK 贴图格式或尺寸 "+str(kind))
         if kind in (10,12,25) and (w%4 or h%4):
             # D3D11 requires a whole number of 4x4 blocks at mip zero.
@@ -242,14 +273,15 @@ class Painter(ExitStack):
         tex = self.tex(scope,w,h,fmt+int(srgb),8,sub)
         return self.make(scope,7,tex,None)
 
-    def render(self, image, *, mask=None, pattern=None, output_size=None, output_srgb=True,
+    def render(self, image, *, mask=None, pattern=None, output_size=None, output_srgb=True, source_size=None,
                operation=0, colors=None, accent=(1,1,1,1), repeat=(1,1)):
         w,h = output_size or image[:2]
-        require(0<w<=4096 and 0<h<=4096, "贴图输出尺寸不合法")
+        require(0<w<=MAX_SIDE and 0<h<=MAX_SIDE, "贴图输出尺寸不合法")
         with ExitStack() as scope:
             views = (P*4)(*(self.upload(scope,im) if im else None for im in (image,mask,pattern,None)))
             _call(self.ctx,8,None,(U,U,P),0,4,views)
-            params = [1./w,1./h,operation,float(pattern is not None)]
+            sw,sh = source_size or image[:2]
+            params = [sw/image[0]/w,sh/image[1]/h,operation,float(pattern is not None)]
             for c in (colors or [(1,1,1,1)]*3):
                 params.extend(c)
             params.extend(accent)

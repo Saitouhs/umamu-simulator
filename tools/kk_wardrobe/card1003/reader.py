@@ -71,7 +71,6 @@ def local_root(value):
 
 
 def decode(root, relative=CARD):
-    from kkloader import KoikatuCharaData
     import msgpack
     import bake
 
@@ -86,6 +85,8 @@ def decode(root, relative=CARD):
     raw = path.read_bytes()
     if hashed(raw) != bake.CARD_ID:
         raise ValueError("这不是本次指定的 1003_09_h00 原卡，文件内容已变化")
+    # Only the optional legacy reader for a verified original needs kkloader.
+    from kkloader import KoikatuCharaData
     parsed = KoikatuCharaData.load(raw)
     custom = parsed.Custom.data
     coords = parsed.Coordinate.data

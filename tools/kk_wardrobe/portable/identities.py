@@ -86,6 +86,13 @@ def _version(value):
                  for t in re.findall(r"\d+|\D+",value))
 
 
+def thumbnail_alias(field, source):
+    # Repacked lists sometimes copy ThumbAB into texture columns. This
+    # conventional path is not a shared material library. A prefab's MainAB
+    # is still a real dependency, even if it happens to have the same name.
+    return field != "MainAB" and relative(source) == "chara/thumb.unity3d"
+
+
 def _candidate(path,meta,required,dependencies=None):
     """A cached XML header is a search hint. Verify the selected file again."""
     actual(path)
@@ -109,7 +116,7 @@ def _candidate(path,meta,required,dependencies=None):
             for row in chosen.values():
                 for field,value in row.items():
                     if (field.endswith("AB") and field!="ThumbAB" and
-                            value.casefold().endswith(".unity3d")):
+                            value.casefold().endswith(".unity3d") and not thumbnail_alias(field,value)):
                         dependencies.add(relative(value))
     with path.open("rb") as f:
         sha = hashlib.file_digest(f,"sha256").hexdigest()

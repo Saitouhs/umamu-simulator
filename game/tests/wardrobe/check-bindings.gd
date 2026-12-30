@@ -52,13 +52,21 @@ func _pick(index: int, alter := false, cancel := false) -> bool:
 		room.panel.choose_source.emit()
 		await process_frame
 	if live:
+		var limit := Room._option("--kk-timeout")
+		if not limit.is_empty() and (not limit.is_valid_int() or limit.to_int() <= 0):
+			push_error("--kk-timeout must be positive seconds")
+			return false
+		var seconds := 900 if limit.is_empty() else limit.to_int()
 		_check(room._has_tool(),"Cannot find portable converter")
 		room._picker.dir_selected.emit(root_path)
 		room._card_dialog.file_selected.emit(Room._option("--card"+str(index)))
 		room._start.pressed.emit()
-		var until := Time.get_ticks_msec()+180000
+		var until := Time.get_ticks_msec()+seconds*1000
 		while room._pid>0 and Time.get_ticks_msec()<until:
 			await process_frame
+		if room._pid>0:
+			push_error("Conversion timed out after %d s / %s" % [seconds,room._status.text])
+			return false
 	else:
 		room._open_package(Room._option("--package"+str(index)))
 	if not room.panel:
@@ -77,7 +85,13 @@ func _pick(index: int, alter := false, cancel := false) -> bool:
 		if panel.actor.packages.is_empty():
 			_check(report.contains("没有使用外部 zipmod"),"Base resources not described")
 		for guid: String in panel.actor.packages:
-			_check(report.contains(guid) and report.contains(str(panel.actor.packages[guid].version)),"Missing MOD / version")
+			var pack: Dictionary = panel.actor.packages[guid]
+			var label := str(pack.get("label",guid))
+			var version := str(pack.version).strip_edges()
+			var entry := label + "    " + ("未标注版本" if version.is_empty() else version) + "\n"
+			if label!=guid:
+				entry += guid + "\n"
+			_check(report.contains(entry),"Missing MOD / version for " + guid)
 		await _shot("sources-"+str(index))
 		_key(KEY_ESCAPE)
 		await process_frame

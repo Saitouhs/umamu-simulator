@@ -16,7 +16,9 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 HERE = Path(__file__).resolve().parent
 TOOLS = HERE.parent
-PY = Path(sys.executable).resolve().parent
+# In a Windows venv, Scripts/python.exe is a redirector. Bundle the full
+# interpreter and DLLs from its base install, but wheels from this environment.
+PY = Path(sys.base_prefix).resolve()
 PACKAGES = {
     "msgpack":("1.1.2", ("__init__.py","ext.py","exceptions.py","_cmsgpack.*.pyd")),
     "lz4":("4.4.5", ("__init__.py","version.py","_version.*.pyd","block/__init__.py","block/_block.*.pyd")),
@@ -28,7 +30,7 @@ MODULES = """__future__ _colorize _collections_abc _compat_pickle _compression _
     operator os pickle pickletools platform posixpath pprint random reprlib secrets shutil signal stat string
     stringprep struct subprocess tempfile textwrap threading token tokenize traceback types typing warnings
     weakref zipimport _py_warnings _pyrepl""".split()
-TREES = ("collections","encodings","importlib","json","pathlib","re","xml/etree","xml/parsers","zipfile")
+TREES = ("collections","encodings","importlib","json","pathlib","re","sysconfig","xml/etree","xml/parsers","zipfile")
 
 
 def copy(src,dst):
@@ -87,6 +89,16 @@ def python_bundle(dest):
         "\n".join(name+" "+version for name,(version,_) in PACKAGES.items())+"\n",encoding="utf8")
 
 
+def check_runtime(dest):
+    # Patch releases change transitive imports (e.g. ctypes needs sysconfig).
+    # Exercise the actual isolated interpreter before sealing either build.
+    cmd = [dest/"Runtime/python.exe", "-I", "-B", "-X", "utf8", "-m", "portable", "--help"]
+    proc = subprocess.run(cmd, cwd=dest, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    if proc.returncode or b"--kk-root" not in proc.stdout:
+        raise RuntimeError("Embedded converter failed to start\n" +
+                           (proc.stderr + proc.stdout).decode("utf8", errors="replace"))
+
+
 def launcher(dest):
     csc = Path(os.environ["WINDIR"])/"Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     exe = dest/"KK衣柜.exe"
@@ -108,6 +120,7 @@ def package(dest,cli_only=False,viewer=None,notices=None):
         raise FileExistsError("Choose a new empty destination")
     dest.mkdir(parents=True)
     python_bundle(dest)
+    check_runtime(dest)
     if not cli_only:
         launcher(dest)
     if viewer:

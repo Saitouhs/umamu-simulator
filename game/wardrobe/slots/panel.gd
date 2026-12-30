@@ -51,12 +51,12 @@ func _ready() -> void:
 	heading.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	heading.tooltip_text = heading.text
 	var card: Dictionary = _lib.data.card
-	var origin := "原版" if card.get("head_guid") == "stock" else str(card.head_version)
+	var origin := "原版" if card.get("head_guid") == "stock" else str(card.head_version).strip_edges()
 	if origin.is_empty():
-		origin = "MOD"
+		origin = "MOD 未标注版本"
 	var detail := UI.text(title, "身高值 %d   ·   头部 %s   ·   衣柜 %d 件" % [
 			roundi(float(card.sliders[0]) * 100.), origin.left(10), _lib.data.items.size()], 15, UI.GREY, true)
-	detail.tooltip_text = str(card.get("head_guid","")) + "  " + str(card.head_version)
+	detail.tooltip_text = str(card.get("head_guid","")) + "  " + origin
 	if card.get("mods") != null:
 		detail.text += "   ·   %d 个 MOD" % int(card.mods)
 	UI.stretch(title)
@@ -216,7 +216,8 @@ func _write_sources() -> void:
 		var pack: Dictionary = actor.packages[guid]
 		var label := str(pack.get("label",guid))
 		# add_text treats manifest strings literally, including brackets.
-		_section(label + "    " + str(pack.get("version","")))
+		var version := str(pack.get("version","")).strip_edges()
+		_section(label + "    " + ("未标注版本" if version.is_empty() else version))
 		if label!=guid:
 			_report.add_text(guid + "\n")
 		_report.newline()

@@ -10,14 +10,14 @@ import sys
 import zlib
 
 from .card import Invalid, require
-from .paint import P, U, I, _call
+from .paint import P, U, I, _call, fit_texture, valid_source
 
 
-def header(data):
+def header(data,label="PNG"):
     require(len(data)>=45 and data[:8]==b"\x89PNG\r\n\x1a\n","贴图不是 PNG")
     require(data[8:16]==b"\x00\x00\x00\rIHDR","PNG 贴图头部无效")
     w,h=struct.unpack_from(">II",data,16)
-    require(0<w<=4096 and 0<h<=4096 and len(data)<=96<<20,"PNG 贴图过大")
+    require(valid_source(w,h) and len(data)<=96<<20,f"PNG 贴图过大 · {label} · {w}×{h}")
     pos=8
     for _ in range(16384):
         require(pos+12<=len(data),"PNG 贴图不完整")
@@ -38,8 +38,8 @@ def _ok(hr):
         raise Invalid("Windows 不能解码此 PNG (0x%08X)"%(hr & 0xffffffff))
 
 
-def decode(data):
-    w,h=header(data)
+def decode(data,*,painter=None,label="PNG",notes=None):
+    w,h=header(data,label)
     require(sys.platform=="win32","PNG 贴图需要 Windows 图像组件")
     ole=ct.WinDLL("ole32")
     sh=ct.WinDLL("shlwapi")
@@ -76,4 +76,4 @@ def decode(data):
         _ok(_call(source,7,I,(P,U,U,P),None,stride,len(arr),arr))
         data=memoryview(arr).cast("B")
         bottom_up=b"".join(data[y*stride:(y+1)*stride] for y in range(h-1,-1,-1))
-        return w,h,4,True,bottom_up
+        return fit_texture((w,h,4,True,bottom_up),painter,f"{label} · {w}×{h} PNG",notes)

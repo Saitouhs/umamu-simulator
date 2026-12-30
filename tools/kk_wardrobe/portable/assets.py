@@ -10,6 +10,7 @@ from collections import OrderedDict
 from lz4.block import decompress
 
 from .card import Invalid, require
+from .paint import fit_texture, valid_source
 
 
 class TextureNotFound(Invalid):
@@ -205,7 +206,8 @@ class Archive:
     MESH = 43
     IMAGE = 28
 
-    def __init__(self, raw, *, local=False):
+    def __init__(self, raw, *, local=False, identity=(), painter=None, notes=None):
+        self.identity,self.painter,self.notes=identity,painter,notes
         self.resources = {}
         self.data = unpack_bundle(raw,(768 if local else 384)<<20,self.resources)
         f = Stream(self.data)
@@ -285,21 +287,24 @@ class Archive:
         if self.later_textures:
             f.take(8)  # ForcedFallbackFormat, DownscaleFallback, alignment
         width, height, _, fmt = f.read("<IIII")
-        require(0 < width <= 4096 and 0 < height <= 4096, "纹理尺寸超限")
+        label=" · ".join((*self.identity, name[:180], f"{width}×{height} fmt={fmt}"))
+        require(valid_source(width,height),"纹理尺寸超限（最长边 8192，最多 4096² 像素） · "+label)
         # 2017.4 stores three wrap modes rather than one.
         f.take(44 if self.later_textures else 36)
         space = f.u()
-        texels = f.array(1, 96 << 20)
+        count=f.u()
+        require(count<=96<<20,"纹理数据超过 96 MiB · "+label)
+        texels=f.take(count)
         if not texels:
             offset,size = f.read("<II")
             path = f.string().replace("\\","/").split("/")[-1].casefold()
             data = self.resources.get(path)
-            require(data is not None and 0<size<=96<<20 and offset+size<=len(data),"未包含纹理像素")
+            require(data is not None and 0<size<=96<<20 and offset+size<=len(data),"未包含纹理像素或超过 96 MiB · "+label)
             texels=data[offset:offset+size]
         if with_space:
-            require(space in (0,1), "不识别的纹理色彩空间 "+name)
-            return width,height,fmt,bool(space),texels
-        return width, height, fmt, texels
+            require(space in (0,1), "不识别的纹理色彩空间 · "+label)
+        image=fit_texture((width,height,fmt,bool(space),texels),self.painter,label,self.notes)
+        return image if with_space else (*image[:3],image[4])
 
     def mesh(self, name, count):
         matches = []

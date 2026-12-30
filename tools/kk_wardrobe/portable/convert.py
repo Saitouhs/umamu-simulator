@@ -22,8 +22,8 @@ def json_bytes(data):
 def build(dest,db,info,raw_body,blocks,files,report,*,root,software=False):
     report(20,"正在按原卡的清单编号读取本机预制体")
     try:
-        resources=Resources(root,db,info,files)
         with Painter(software=software) as painter:
+            resources=Resources(root,db,info,files,painter=painter)
             palette=Palette(resources,unpack(raw_body),painter)
             result=render(dest,db,info,blocks,report,resources,palette)
             resources.finish()

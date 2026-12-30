@@ -105,7 +105,7 @@ class Compiler:
             sha = digest(data)
             require(self.input_hashes.setdefault(name,sha)==sha, "建库时原版文件发生变化，请重试")
             try:
-                self.books[name] = Archive(data,local=True)
+                self.books[name] = Archive(data,local=True,identity=("stock",name),painter=self.painter)
             except (Invalid,ValueError,struct.error) as e:
                 raise Invalid("无法读取 KK 原版包 abdata/"+name+"，请检查版本和文件完整性。"+str(e)) from e
             while len(self.books)>3:

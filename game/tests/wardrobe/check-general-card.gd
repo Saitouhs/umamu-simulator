@@ -59,6 +59,17 @@ func _run() -> void:
 		_check(fit.apply(state),"Wear coordinate " + str(i))
 		_check(fit._rig == rig and fit._body == body,"Unexpected replacement")
 		_check(fit.accessories.size()==state.get("extras",[]).size(),"Accessory mismatch " + str(i))
+		if i==0:
+			var hair := Room._option("--expect-hair-parts")
+			if not hair.is_empty():
+				_check(hair.is_valid_int() and fit.accessories.size()==hair.to_int(),"Wrong uniform hair count")
+			for key: String in state.get("extras",[]):
+				var origin := int(lib.data.presets[0].get("hair_coordinate",-1))+1
+				_check(origin>0 and origin<lib.data.presets.size() and key in lib.preset(origin).extras,"Hair source")
+				var meshes: Array = fit.accessories.get(key,[])
+				_check(not meshes.is_empty(),"Missing uniform hair mesh")
+				for node: MeshInstance3D in meshes:
+					_check(node.is_visible_in_tree() and node.mesh.get_surface_count()>0,"Invisible uniform hair")
 		var expected := int(lib.resolve(state).visible)
 		if i>0:
 			_check(expected==int(lib.data.presets[i].native_visible),"Card visibility")

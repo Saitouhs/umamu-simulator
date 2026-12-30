@@ -162,7 +162,8 @@ class Palette:
                 source=direct if row["_guid"]!="stock" else None
                 if image:
                     from .png_image import decode
-                    candidate=decode(image)
+                    candidate=decode(image,painter=self.painter,label="KSOX · 虹膜",
+                                     notes=self.info.setdefault("approximations",[]))
                     alpha=candidate[4][3::4]
                     if sum(p>=128 for p in alpha)>len(alpha)*.05:
                         source=candidate
@@ -229,7 +230,7 @@ class Palette:
     def _png(self,raw,label):
         from .png_image import decode
         try:
-            return decode(raw)
+            return decode(raw,painter=self.painter,label=label,notes=self.info.setdefault("approximations",[]))
         except Invalid:
             note(self.info,label+" 的 PNG 不可用，已保留原材质")
             return None

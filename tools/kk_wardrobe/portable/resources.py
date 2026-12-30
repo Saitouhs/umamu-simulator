@@ -4,10 +4,10 @@ import hashlib
 import mmap
 from zipfile import ZipFile, BadZipFile
 
-from .assets import Archive
+from .assets import Archive, TextureNotFound
 from .card import Invalid, digest, reference, require
 from .catalog import local_asset, signature
-from .identities import _rows, member, relative
+from .identities import _rows, member, relative, thumbnail_alias
 
 
 def present(value):
@@ -27,7 +27,8 @@ class UnqualifiedResource(Invalid):
 
 
 class Resources:
-    def __init__(self,root,db,info,files):
+    def __init__(self,root,db,info,files,*,painter=None):
+        self.painter=painter
         self.root,self.db,self.info,self.files = root,db,info,files
         self.members,self.rows,self.used,self.provenance = {},{},{},{}
         self.books=OrderedDict()
@@ -107,11 +108,11 @@ class Resources:
                 raw=member(z,name,384<<20)
             self.provenance.setdefault(guid,{})[name]=digest(raw)
         try:
-            book=Archive(raw,local=guid=="stock")
+            book=Archive(raw,local=guid=="stock",identity=identity,painter=self.painter,
+                         notes=self.info.setdefault("approximations",[]))
         except (Invalid,ValueError,IndexError,OverflowError,KeyError) as exc:
             raise Invalid("无法解析 "+guid+" / "+filename+" · "+str(exc)) from exc
         self.serial+=1
-        book.identity=identity
         self.books[identity]=book
         while len(self.books)>5:
             self.books.popitem(last=False)
@@ -142,7 +143,18 @@ class Resources:
                 with ZipFile(self.files[guid]) as z:
                     raw=member(z,name,96<<20)
                 self.provenance.setdefault(guid,{})[name]=digest(raw)
-                return decode(raw)
+                return decode(raw,painter=self.painter,label=guid+" · "+name,
+                              notes=self.info.setdefault("approximations",[]))
+            # Preserve an explicitly supplied local PNG or bundle. Never pick
+            # another mod's preview image to paint this material. Look for
+            # the named texture in its own prefab, then let the caller handle
+            # TextureNotFound via that renderer's embedded material.
+            if (present(row.get(field_ab)) and thumbnail_alias(field_ab,source) and
+                    "abdata/"+relative(source) not in self.members.get(guid,{})):
+                primary=row.get("MainAB")
+                if not present(primary) or relative(primary)==relative(source):
+                    raise TextureNotFound(f"{guid} · 缩略图路径未提供材质贴图 "+row[field])
+                source=primary
         book=self.book(source,guid)
         return book.image(row[field],with_space=True)
 
