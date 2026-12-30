@@ -42,7 +42,7 @@ func load_catalog(root: String) -> bool:
 	if not FileAccess.file_exists(catalog) or FileAccess.get_sha256(catalog).left(16) != id:
 		return false
 	data = _read(catalog)
-	if data.get("schema") != 1 or data.get("actor") != "1003_09_h00" or not data.get("items") is Dictionary:
+	if data.get("schema") != 1 or data.get("actor") not in ["1003_09_h00","1019_09_h00"] or not data.get("items") is Dictionary:
 		return false
 	if not data.get("presets") is Array or data.presets.is_empty() or data.get("slots",[]).size() != N:
 		return false
@@ -213,12 +213,15 @@ static func _bind_parts(temp: Node3D, rig: Skeleton3D, row: Dictionary) -> Array
 # A single explicit, local bookmark. No changes to the game's general wardrobe
 # preferences. Reject stale IDs after a library rollback before showing it.
 func _bookmark() -> String:
+	var key := "kk-wardrobe-look.json"
+	if data.get("card",{}).get("portable",0)==2:
+		key = "kk-look-" + str(data.card.sha256).left(20) + ".json"
 	if "--wardrobe-test" in OS.get_cmdline_user_args():
 		var folder := OS.get_environment("KK_EVIDENCE")
 		if folder.is_empty():
 			return ""
-		return folder.path_join("test-look.json")
-	return "user://kk-wardrobe-look.json"
+		return folder.path_join("test-" + key)
+	return "user://" + key
 
 
 func save_look(value: Dictionary) -> bool:

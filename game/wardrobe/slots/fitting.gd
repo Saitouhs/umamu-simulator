@@ -20,13 +20,14 @@ func bind(source: Library, model: Node3D, rig: Skeleton3D) -> bool:
 	_model = model
 	_rig = rig
 	_body = model.find_child("o_body_a",true,false) as MeshInstance3D
-	# The verified V028 prefab has 9,161 source vertices. Godot retains
-	# exactly the 9,071 referenced by its 15,410 triangles on import.
-	var vertices := 9071 if library.data.has("card") else 8302
+	# Import drops unused vertices. The selected BodyGUID determines the
+	# expected referenced count and triangles, independently of the card ID.
+	var vertices := int(library.data.body.get("referenced",9071 if library.data.has("card") else 8302))
+	var triangles := int(library.data.body.get("triangles",15410))
 	if not _body or not _body.mesh or not _body.skin or _body.mesh.surface_get_array_len(0) != vertices:
 		push_warning("Invalid KK body vertex count. Expected %d. Loaded %d." % [vertices,_body.mesh.surface_get_array_len(0) if _body and _body.mesh else -1])
 		return false
-	if library.data.has("card") and (_body.mesh.get_surface_count()!=1 or _body.mesh.surface_get_array_index_len(0)!=15410*3):
+	if library.data.has("card") and (_body.mesh.get_surface_count()!=1 or _body.mesh.surface_get_array_index_len(0)!=triangles*3):
 		push_warning("Incomplete V028 body surface")
 		return false
 	if rig.get_bone_count() != int(source.data.bones):

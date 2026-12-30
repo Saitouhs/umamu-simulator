@@ -1,10 +1,17 @@
-## Owns one pinned package. The preview and the player use separate rigs.
+## Validate the selected card and its own package before replacing a preview. The preview and the player use separate rigs.
 extends RefCounted
 
 const Library := preload("res://game/wardrobe/slots/library.gd")
 const Fitting := preload("res://game/wardrobe/slots/fitting.gd")
 const Paint := preload("res://game/wardrobe/paint.gd")
-const DEFAULT_HEAD := "heads/1003_09_h00.glb"
+const VERSIONS := {
+	"1003_09_h00": ["0.48.0","saitou.umapair.collection.1003.28bd5b95513e.native0_48_0"],
+	"1019_09_h00": ["0.50.0","saitou.umapair.collection.1019.c82161760353.native0_50_0"],
+}
+const BODIES := {
+	"saitou.v028neck.32_df4267729a.body": [9161,9071,15410],
+	"saitou_uma_generic_neck_tongue_v028": [8431,8431,14208],
+}
 const MOUNT := "cf_s_head"
 const CARD_SHA := "f7910edf73603b151c686ca04043ba46704bf615aab7f94e7922049424318da2"
 
@@ -12,6 +19,7 @@ var folder: String
 var body_path: String
 var slots := Library.new()
 var _card_head := ""
+var _head_asset := ""
 
 
 func open_package(path: String, result: Dictionary = {}) -> bool:
@@ -22,30 +30,57 @@ func open_package(path: String, result: Dictionary = {}) -> bool:
 		return false
 	var expected := {"revision": assets.revision, "head": assets.head.get("sha256"),
 			"card": receipt.get("info", {}).get("card_sha256")}
-	if expected.card != CARD_SHA:
+	if not expected.card is String or expected.card.length() != 64 or not expected.card.is_valid_hex_number(false):
 		return false
 	for k: String in expected:
 		if not result.is_empty() and expected[k] != result.get(k):
 			return false
-	if not slots.load_catalog(folder.path_join("slots")) or not _accept_card(expected):
+	if not slots.load_catalog(folder.path_join("slots")) or not _accept_card(expected, receipt.get("info", {})):
 		return false
 	body_path = slots.folder.path_join(slots.data.body.file)
 	return true
 
 
-func _accept_card(result: Dictionary) -> bool:
+func _accept_card(result: Dictionary, info: Dictionary) -> bool:
 	if not slots or not slots.data.get("card") is Dictionary:
 		return false
 	var meta: Dictionary = slots.data.card
-	var head := folder.path_join(DEFAULT_HEAD)
-	if slots.folder.get_file()!=result.get("revision") or meta.get("sha256")!=result.get("card") \
-			or meta.get("head_version")!="0.48.0" or meta.get("school_version")!="1.0" \
-			or meta.get("body_guid")!="saitou.v028neck.32_df4267729a.body" or meta.get("body_version")!="1.0.0" \
-			or int(slots.data.body.get("vertices",-1))!=9161 or meta.get("sliders",[]).size()!=44 \
-			or not is_equal_approx(float(meta.sliders[0]),.30) \
-			or not Library._embedded(head) or meta.get("head_sha256")!=result.get("head") \
-			or FileAccess.get_sha256(head)!=meta.get("head_sha256"):
+	var actor_id := str(slots.data.actor)
+	var body_id := str(meta.get("body_guid", ""))
+	if not VERSIONS.has(actor_id) or not BODIES.has(body_id):
 		return false
+	var identity: Array = VERSIONS[actor_id]
+	var topology: Array = BODIES[body_id]
+	var portable: bool = meta.get("portable",0) == 2
+	if portable:
+		if info.get("actor") != actor_id or info.get("body_guid") != body_id or meta.get("head_guid") != identity[1]:
+			return false
+		if info.get("body_sha256") != meta.get("body_sha256") or info.get("sliders") != meta.get("sliders"):
+			return false
+		if info.get("references", {}).get("face", {}).get("guid") != identity[1]:
+			return false
+		if info.get("coordinates", []).size()!=7 or info.get("selected") != meta.get("selected"):
+			return false
+		if int(slots.data.body.get("referenced",0))!=topology[1] or int(slots.data.body.get("triangles",0))!=topology[2]:
+			return false
+		var body_version := "1.0.0" if topology[0]==9161 else str(identity[0])
+		if meta.get("body_version")!=body_version:
+			return false
+	else:
+		if result.card!=CARD_SHA or actor_id!="1003_09_h00" or topology[0]!=9161 or meta.get("body_version")!="1.0.0":
+			return false
+		if meta.get("school_version")!="1.0" or not is_equal_approx(float(meta.sliders[0]),.30):
+			return false
+	_head_asset = "heads/" + actor_id + ".glb"
+	var head := folder.path_join(_head_asset)
+	if slots.folder.get_file()!=result.get("revision") or meta.get("sha256")!=result.get("card") \
+			or meta.get("head_version")!=identity[0] or int(slots.data.body.get("vertices",-1))!=topology[0] \
+			or meta.get("sliders",[]).size()!=44 or not Library._embedded(head) \
+			or meta.get("head_sha256")!=result.get("head") or FileAccess.get_sha256(head)!=meta.get("head_sha256"):
+		return false
+	for slider: Variant in meta.sliders:
+		if not (slider is int or slider is float) or not is_finite(slider) or slider<0. or slider>1.:
+			return false
 	var seen := {}
 	for i in slots.data.presets.size():
 		var row: Dictionary = slots.data.presets[i]
@@ -54,6 +89,10 @@ func _accept_card(result: Dictionary) -> bool:
 		var index := int(row.coordinate)
 		if index<0 or index>6 or seen.has(index) or row.get("ids",[]).size()!=9:
 			return false
+		if portable:
+			var coordinate: Dictionary = info.coordinates[index]
+			if coordinate.get("ids")!=row.ids or coordinate.get("sha256")!=row.get("block") or coordinate.get("index")!=index:
+				return false
 		var visible := int(slots.resolve(slots.preset(i)).visible)
 		if visible!=int(row.get("native_visible",-1)):
 			return false
@@ -66,7 +105,9 @@ func _accept_card(result: Dictionary) -> bool:
 	if seen.size()!=7 or not seen.has(int(meta.selected)):
 		return false
 	var first := slots.preset(seen[int(meta.selected)])
-	if first.items[0]!="school01" or int(slots.data.items.school01.native)!=77302102:
+	if not portable and (first.items[0]!="school01" or int(slots.data.items.school01.native)!=77302102):
+		return false
+	if slots.data.items.has("school01") and (meta.get("school_version")!="1.0" or int(slots.data.items.school01.native)!=77302102):
 		return false
 	slots.current = first
 	_card_head = meta.head_sha256
@@ -136,7 +177,7 @@ func install(model: Node3D, spec: Dictionary) -> bool:
 			or not (size is int or size is float) or not is_finite(size) or size <= 0.:
 		return false
 	var path := folder.path_join(asset)
-	if not _card_head.is_empty() and (asset!=DEFAULT_HEAD or FileAccess.get_sha256(path)!=_card_head):
+	if not _card_head.is_empty() and (asset!=_head_asset or FileAccess.get_sha256(path)!=_card_head):
 		return false
 	if not Library._embedded(path):
 		return false

@@ -1,0 +1,141 @@
+"""Publish a validated package atomically and keep earlier successful runs intact."""
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import time
+
+from .card import Invalid, decode, digest, require
+from .convert import build, json_bytes
+from .schema import read_stock, stamp
+from .sources import discover, mods_folder, profile, read_card
+
+
+def load(path):
+    try:
+        data = json.loads(path.read_text("utf8"))
+        return data if isinstance(data,dict) else {}
+    except (ValueError,OSError):
+        return {}
+
+
+def save(path, data):
+    tmp = path.with_name("."+secrets.token_hex(12)+".tmp")
+    with tmp.open("xb") as f:
+        f.write(json_bytes(data))
+    for attempt in range(15):
+        try:
+            os.replace(tmp,path)
+            return
+        except PermissionError:
+            if attempt==14:
+                raise
+            time.sleep(.025)
+
+
+def safe_directory(root, child=""):
+    path = (root/child).absolute()
+    require(path.resolve()==path and path.is_relative_to(root), "工具的输出目录不能是目录联接或符号链接")
+    path.mkdir(parents=True,exist_ok=True)
+    return path
+
+
+@contextmanager
+def exclusive(cache):
+    import msvcrt
+    lock = cache/"convert.lock"
+    require(lock.resolve()==lock, "缓存锁位置异常")
+    with lock.open("a+b") as fp:
+        fp.seek(0)
+        try:
+            msvcrt.locking(fp.fileno(),msvcrt.LK_NBLCK,1)
+        except OSError as exc:
+            raise Invalid("另一个本地转换正在进行，请稍后再试") from exc
+        yield
+
+
+def inventory(folder):
+    result = {}
+    for file in sorted(folder.rglob("*")):
+        require(file.resolve()==file, "缓存包含外部链接")
+        if file.is_file() and file.name!="receipt.json":
+            require(file.stat().st_size <= (32<<20), "缓存文件大小异常")
+            result[file.relative_to(folder).as_posix()] = digest(file.read_bytes())
+    return result
+
+
+def verify(path, revision, stamp_id):
+    try:
+        if (not path.is_dir() or path.resolve()!=path or (path/"receipt.json").resolve()!=path/"receipt.json"
+                or (path/"receipt.json").stat().st_size>512<<10):
+            return None
+        raw = (path/"receipt.json").read_bytes()
+        if digest(raw)!=stamp_id:
+            return None
+        doc = json.loads(raw)
+        require(doc["schema"]==1 and doc["key"]==revision and doc["files"]==inventory(path),
+                "缓存文件不一致")
+        return doc
+    except (Invalid,ValueError,KeyError,TypeError,OSError):
+        return None
+
+
+def convert(mods,card,output,stock,report,*,rebuild=False,reindex=False):
+    start = time.perf_counter()
+    root = mods_folder(mods)
+    report(3,"正在读取原始 KK 卡与 KKEx 数据")
+    info,body,clothes = decode(read_card(card))
+    db,stock_id = read_stock(stock)
+    wanted = profile(db,info)
+    report(8,"查找 "+info["actor"]+" 对应的 "+str(len(wanted))+" 个 MOD")
+    cache = safe_directory(output)
+    pointers = safe_directory(cache,"Index")
+    packages = safe_directory(cache,"Packages")
+    index = pointers/("mods-"+stamp(str(root))[:20]+".json")
+    sources,hints,opened = discover(root,wanted,report,{} if reindex else load(index))
+    # Compute the cache key only from inputs, stock and converter source. No drive
+    # letters, mtimes, card names or location-dependent Python paths are included.
+    source = {f.name:digest(f.read_bytes().replace(b"\r\n",b"\n"))
+              for f in Path(__file__).parent.glob("*.py")}
+    fingerprint = stamp(dict(format=2,stock=stock_id,code=source,card=info["card_sha256"],mods=wanted))
+    marker = pointers/("package-"+fingerprint+".json")
+    report(16,"正在复核本机缓存")
+    with exclusive(cache):
+        save(index,{**load(index),**hints})
+        pointer = load(marker)
+        package = pointer.get("id","")
+        result = None
+        if (not rebuild and isinstance(package,str) and len(package)==16 and
+                all(c in "0123456789abcdef" for c in package)):
+            result = verify(packages/package,fingerprint,pointer.get("receipt"))
+        cached = result is not None
+        if not cached:
+            package = fingerprint[:16]
+            while (packages/package).exists() or (packages/package).is_symlink():
+                package = secrets.token_hex(8)
+            pending = packages/(".partial-"+secrets.token_hex(12))
+            pending.mkdir()
+            try:
+                info.update(mods=wanted)
+                assets = build(pending,db,info,body,clothes,sources,report)
+                result = dict(schema=1,key=fingerprint,stock_sha256=stock_id,info=info,
+                              assets=assets,files=inventory(pending))
+                raw = json_bytes(result)
+                (pending/"receipt.json").write_bytes(raw)
+                report(96,"正在验证全部部件与缓存清单")
+                require(verify(pending,fingerprint,digest(raw))==result, "输出未通过完整性检查")
+                pending.rename(packages/package)
+                save(marker,dict(id=package,receipt=digest(raw)))
+            finally:
+                if pending.is_dir() and pending.parent==packages and pending.resolve()==pending:
+                    # Only delete the private staging directory made by this call.
+                    shutil.rmtree(pending)
+    assets = result["assets"]
+    return dict(id=package, path=str(packages/package), cache="hit" if cached else "built",
+                actor=info["actor"],card=info["card_sha256"],head=assets["head"]["sha256"],
+                revision=assets["revision"],items=assets["items"],presets=assets["presets"],
+                coordinates=assets["coordinates"],body=info["body_guid"],scanned=opened,
+                vertices=assets["body"]["vertices"],mods=len(sources),
+                seconds=round(time.perf_counter()-start,3))

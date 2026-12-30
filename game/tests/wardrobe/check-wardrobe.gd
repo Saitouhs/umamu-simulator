@@ -60,10 +60,17 @@ func _run() -> void:
 	var rig := fit._rig
 	var head := fit._model.get_node(fit._model.get_meta(&"kk_mount")).get_child(0)
 	_check(lib.data.card.sliders.size() == 44, "Body controls")
-	_check(fit.state.preset == 1 and fit.state.items[0] == "school01", "Card indoor uniform")
+	var expected := Room._option("--expect-actor", "1003")
+	var digital := expected == "1019"
+	_check(str(lib.data.actor) == expected+"_09_h00", "Selected card identity")
+	_check(fit.state.preset == 1 and fit.state.items[0] == ("jacket" if digital else "school01"), "Card indoor uniform")
+	_check(int(lib.data.presets[1].ids[0]) == (2 if digital else 77302102), "KK school item")
+	_check(int(lib.data.presets[1].ids[1]) == (4 if digital else 0), "KK lower item")
+	_check(lib.data.card.head_version == ("0.50.0" if digital else "0.48.0"), "KK head release")
+	_check(head.get_parent().get_meta(&"asset")=="heads/"+expected+"_09_h00.glb", "Head identity")
 	_check(lib.data.slots.size() == Library.N and panel._picks.size() == Library.N, "Nine slots")
 	_check(rig.get_bone_count() == int(lib.data.bones), "Skeleton")
-	_check(body.mesh.surface_get_array_len(0) == 9071, "V028 body")
+	_check(body.mesh.surface_get_array_len(0) == (8431 if digital else 9071), "V028 body")
 	for i in 6:
 		await physics_frame
 	await _shot("01-school")
@@ -102,7 +109,7 @@ func _run() -> void:
 		_check(fit.state == lib.preset(i), "Preset " + str(i))
 		var row: Dictionary = lib.data.presets[i]
 		if row.has("coordinate"):
-			_check(int(fit.shown.visible) == MASKS[int(row.coordinate)], "Native mask " + str(i))
+			_check(int(fit.shown.visible) == (335 if digital and int(row.coordinate)==0 else MASKS[int(row.coordinate)]), "Native mask " + str(i))
 			native += 1
 	_check(native == 7, "All card coordinates")
 	var seen := {}

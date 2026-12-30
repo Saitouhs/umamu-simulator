@@ -28,7 +28,7 @@ const STUCK_DELAY := 1.0
 const OVERLAP_INSET := 0.04
 const ESCAPE_DISTANCE := 0.18
 const FALL_LIMIT := -15.0
-const KK_CHARACTER := "local://wardrobe/1003"
+const KK_CHARACTER := "local://wardrobe/active-card"
 const DEFAULT_CHARACTER := RunnerPose.RunnerClip.DEFAULT_CHARACTER
 
 enum ClimbState { INACTIVE, ENTER, SCALE, EXIT }

@@ -40,14 +40,14 @@ func _ready() -> void:
 	var sheet := UI.card(center, UI.WHITE, 16, false, 11)
 	sheet.custom_minimum_size = Vector2(980, 600)
 	var title := UI.row(sheet, 13)
-	UI.text(title, "1003   试衣间", 25, UI.INK, true)
+	UI.text(title, str(_lib.data.actor).get_slice("_",0) + "   试衣间", 25, UI.INK, true)
 	var card: Dictionary = _lib.data.card
 	UI.text(title, "原卡身高值 %d    ·    头部 %s    ·    衣柜 %d 件" % [
 			roundi(float(card.sliders[0]) * 100.), card.head_version, _lib.data.items.size()], 15, UI.GREY, true)
 	UI.stretch(title)
-	var source := UI.button(title, "KK 目录", choose_source.emit, UI.Tone.SOFT)
+	var source := UI.button(title, "更换卡片", choose_source.emit, UI.Tone.SOFT)
 	source.custom_minimum_size.x = 110
-	source.tooltip_text = "选择安装目录或重新读取 1003 卡"
+	source.tooltip_text = "选择 MOD 目录或更换 KK 角色卡"
 	var sides := UI.row(sheet, 13)
 	UI.expand(sides, true)
 	_preview(sides)
@@ -140,7 +140,7 @@ func _controls(parent: Control) -> void:
 	_keep.custom_minimum_size = Vector2(151,36)
 	_recall.custom_minimum_size = Vector2(143,36)
 	_recall.disabled = _lib.saved_look().is_empty()
-	_keep.tooltip_text = "本机仅保留一份。再次保存会更新这份搭配。"
+	_keep.tooltip_text = "每张原卡单独保存一套搭配。"
 
 
 func _name(row: Control, title: String) -> void:
