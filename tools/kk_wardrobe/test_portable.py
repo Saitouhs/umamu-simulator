@@ -1,20 +1,22 @@
-"""Small tests for the converter that do not require KK, Unity, a card or stock.kkd."""
+"""Small tests for the converter that do not require KK, Unity, a card or a prebuilt library."""
 from io import BytesIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from zipfile import ZipFile
-import zlib
+from unittest.mock import patch
 
 import msgpack
 
 from portable.cache import inventory, verify
 from portable.card import Invalid, digest, sections
 from portable.pixels import png
-from portable.rig import evaluate, IDENTITY
-from portable.schema import FORMAT, read_stock, stamp
-from portable.sources import discover, mods_folder
+from portable.catalog import lists, local_asset
+from portable.library import decode, encode, ensure, installation, snapshot
+from portable.shape import read_channels
+from portable.schema import FORMAT, stamp
+from portable.sources import MissingMods, discover, mods_folder
 
 
 def block(data, width=4):
@@ -90,26 +92,76 @@ class LocalFiles(TestCase):
 
     def test_incompatible_and_modified_archives(self):
         path = self.root / "version.zipmod"
-        for data in (mock_mod("2"), mock_mod(contents=b"edit"), b"invalid"):
+        for data, reason in ((mock_mod("2"),"version"),(mock_mod(contents=b"edit"),"checksum"),
+                             (b"invalid","missing")):
             path.write_bytes(data)
-            with self.subTest(length=len(data)), self.assertRaisesRegex(Invalid, "demo  v1"):
+            with self.subTest(reason=reason), self.assertRaises(MissingMods) as caught:
                 self.find({"demo": path.name})
+            self.assertEqual(caught.exception.missing[0]["status"],reason)
+            self.assertIn("demo",str(caught.exception))
+            self.assertIn("v1",str(caught.exception))
+
+    def test_missing_folder_reports_all_releases(self):
+        wanted = {n:self.wanted["demo"] for n in ("hat","shoes","jacket")}
+        with self.assertRaises(MissingMods) as caught:
+            discover(self.root/"mods",wanted,lambda *_: None,{})
+        self.assertEqual([m["guid"] for m in caught.exception.missing],sorted(wanted))
+        self.assertIn("目录不存在",str(caught.exception))
 
     def test_folder_and_kk_install(self):
         self.assertEqual(mods_folder(self.root), self.root)
-        (self.root / "UserData").mkdir()
-        (self.root / "mods").mkdir()
+        with self.assertRaisesRegex(Invalid,"abdata"):
+            installation(self.root)
+        (self.root/"abdata/chara").mkdir(parents=True)
+        (self.root/"abdata/chara/oo_base.unity3d").write_bytes(b"x")
+        (self.root/"mods").mkdir()
+        self.assertEqual(installation(self.root/"mods"),self.root)
+        self.assertEqual(installation(self.root/"abdata"),self.root)
         self.assertEqual(mods_folder(self.root), self.root / "mods")
+        for value in ("../oo_base.unity3d","C:/foo.unity3d","a/probe.dll","foo:stream.unity3d"):
+            with self.subTest(value=value),self.assertRaises(Invalid):
+                local_asset(self.root/"abdata",value)
 
     def test_resource_library_integrity(self):
-        path = self.root / "stock.kkd"
-        content = zlib.compress(msgpack.packb({"format": FORMAT}))
-        raw = b"KKD2" + bytes.fromhex(digest(content)) + content
-        path.write_bytes(raw)
-        self.assertEqual(read_stock(path), ({"format": FORMAT}, digest(raw)))
-        path.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
-        with self.assertRaises(Invalid):
-            read_stock(path)
+        db = dict(format=FORMAT,rig={},stock={},skin=[],inputs={},entries={},garments={},driver="D3D11")
+        raw = encode(db)
+        self.assertEqual(decode(raw,digest(raw)),db)
+        with self.assertRaisesRegex(Invalid,"校验"):
+            decode(raw[:-1]+bytes([raw[-1]^1]),digest(raw))
+        with self.assertRaisesRegex(Invalid,"不完整"):
+            decode(raw[:-1],digest(raw[:-1]))
+
+    def test_root_cache_changes_rebuild_and_old_file_is_never_a_dependency(self):
+        kk = self.root/"A"
+        cache = self.root/"Libraries"
+        cache.mkdir()
+        (self.root/"stock.kkd").write_bytes(b"not-a-library")
+        def fixture(root, *_args, **_kwargs):
+            names = lists(root)
+            inputs = {n:digest((root/n).read_bytes()) for n in names}
+            return dict(format=FORMAT,rig={},stock={},skin=[],inputs=inputs,entries={},garments={},driver="D3D11",
+                        snapshot=snapshot(root,inputs))
+        def run(folder=kk, **kwargs):
+            return ensure(folder,cache,"code",lambda *_:None,**kwargs)[1]
+        for folder in (kk,self.root/"B"):
+            d = folder/"abdata/list/characustom"
+            d.mkdir(parents=True)
+            (d/"x.unity3d").write_bytes(b"one")
+        with patch("portable.library.compile_library",side_effect=fixture) as compiler:
+            first = run()
+            self.assertEqual(first["cache"],"built")
+            self.assertEqual(run()["cache"],"hit")
+            self.assertNotEqual(run(self.root/"B")["id"],first["id"])
+            self.assertEqual(run()["cache"],"hit")
+            archive = cache/("kk-"+first["id"])/"wardrobe.kkdb"
+            archive.write_bytes(b"incomplete")
+            self.assertEqual(run()["cache"],"built")
+            (kk/"abdata/list/characustom/x.unity3d").write_bytes(b"two!")
+            self.assertNotEqual(run()["sha256"],first["sha256"])
+            (kk/"abdata/list/characustom/new.unity3d").write_bytes(b"new")
+            self.assertEqual(run()["cache"],"built")
+            self.assertEqual(run(reindex=True)["cache"],"built")
+            self.assertEqual(compiler.call_count,6)
 
     def test_cache_depends_on_files_and_receipt(self):
         part = self.root / "part"
@@ -128,12 +180,20 @@ class LocalFiles(TestCase):
 
 class Shape(TestCase):
     def test_interpolate_and_keep_reference_intact(self):
-        rig = dict(defaults=[.5] * 44, world=[IDENTITY], steps=2, parents=[-1],
-                   local=[[0, 0, 0, 0, 0, 0, 1, 1, 1, 1]],
-                   curves=[[[0, 1, [-.1, 0, .1]]]] + [[]] * 43)
-        for value, y in [(0, -.1), (.25, -.05), (.5, 0), (.75, .05), (1, .1)]:
+        tracks = {"test":{"1":([0],[-.1,0,.1])}}
+        for value, y in [(0,-.1),(.25,-.05),(.5,0),(.75,.05),(1,.1)]:
             with self.subTest(value=value):
-                self.assertAlmostEqual(evaluate(rig, [value] + [.5] * 43)[0][7], y)
-                self.assertEqual(rig["local"][0][1], 0)
-        with self.assertRaises(Invalid):
-            evaluate(rig, [0] * 43)
+                self.assertAlmostEqual(read_channels(tracks,[value]+[.5]*43)["test"].y,y)
+                self.assertEqual(tracks["test"]["1"][1],[-.1,0,.1])
+        for values in ([0]*43, [float("nan")]+[0]*43, [1.1]*44):
+            with self.assertRaises(Invalid):
+                read_channels(tracks,values)
+
+    def test_shared_channels_and_short_rotation(self):
+        tracks = {"skirt":{"0":([22,23],[.1,.9]),"3":([22],[350.,10.])}}
+        values = [.5]*44
+        values[23] = 1.
+        self.assertAlmostEqual(read_channels(tracks,values)["skirt"].x,.9)
+        sample = read_channels(tracks,values,last_changed=22)["skirt"]
+        self.assertAlmostEqual(sample.x,.5)
+        self.assertAlmostEqual(sample.rx % 360,0.)

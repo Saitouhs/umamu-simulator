@@ -9,8 +9,10 @@ import time
 
 from .card import Invalid, decode, digest, require
 from .convert import build, json_bytes
-from .schema import read_stock, stamp
-from .sources import discover, mods_folder, profile, read_card
+from .identities import identities
+from .library import ensure, installation
+from .schema import FORMAT, stamp
+from .sources import MissingMods, actual, discover, mods_folder, profile, read_card
 
 
 def load(path):
@@ -82,26 +84,41 @@ def verify(path, revision, stamp_id):
         return None
 
 
-def convert(mods,card,output,stock,report,*,rebuild=False,reindex=False):
+def convert(kk_root,card,output,report,*,mods=None,rebuild=False,reindex=False,software=False):
     start = time.perf_counter()
-    root = mods_folder(mods)
-    report(3,"正在读取原始 KK 卡与 KKEx 数据")
-    info,body,clothes = decode(read_card(card))
-    db,stock_id = read_stock(stock)
-    wanted = profile(db,info)
-    report(8,"查找 "+info["actor"]+" 对应的 "+str(len(wanted))+" 个 MOD")
+    kk = installation(kk_root)
+    output = Path(output).absolute()
+    require(not output.is_relative_to(kk),"请选择 KK 安装目录以外的缓存位置")
     cache = safe_directory(output)
-    pointers = safe_directory(cache,"Index")
-    packages = safe_directory(cache,"Packages")
-    index = pointers/("mods-"+stamp(str(root))[:20]+".json")
-    sources,hints,opened = discover(root,wanted,report,{} if reindex else load(index))
-    # Compute the cache key only from inputs, stock and converter source. No drive
-    # letters, mtimes, card names or location-dependent Python paths are included.
     source = {f.name:digest(f.read_bytes().replace(b"\r\n",b"\n"))
               for f in Path(__file__).parent.glob("*.py")}
-    fingerprint = stamp(dict(format=2,stock=stock_id,code=source,card=info["card_sha256"],mods=wanted))
+    with exclusive(cache):
+        libraries = safe_directory(cache,"Libraries")
+        db,library = ensure(kk,libraries,stamp(source),report,reindex=reindex,software=software)
+    if card is None:
+        return dict(library=library,cache=library["cache"],seconds=round(time.perf_counter()-start,3))
+    report(15,"正在读取原始 KK 卡与 KKEx 数据")
+    info,body,clothes = decode(read_card(card))
+    db.update(identities())
+    wanted = profile(db,info)
+    root = mods_folder(mods) if mods else kk/"mods"
+    if not mods and root.exists():
+        root = actual(root)
+        require(root.is_dir(),"所选 KK 下的 mods 不是目录")
+    report(16,"查找 "+info["actor"]+" 对应的 "+str(len(wanted))+" 个 MOD")
+    pointers = safe_directory(cache,"Index")
+    packages = safe_directory(cache,"Packages")
+    index = pointers/("mods-"+stamp(os.path.normcase(str(root)))[:20]+".json")
+    try:
+        sources,hints,opened = discover(root,wanted,report,{} if reindex else load(index))
+    except MissingMods as exc:
+        exc.library = library
+        exc.actor = info["actor"]
+        raise
+    fingerprint = stamp(dict(format=FORMAT,installation=library["id"],library=library["sha256"],
+                             code=source,card=info["card_sha256"],mods=wanted))
     marker = pointers/("package-"+fingerprint+".json")
-    report(16,"正在复核本机缓存")
+    report(18,"正在复核本机缓存")
     with exclusive(cache):
         save(index,{**load(index),**hints})
         pointer = load(marker)
@@ -119,8 +136,8 @@ def convert(mods,card,output,stock,report,*,rebuild=False,reindex=False):
             pending.mkdir()
             try:
                 info.update(mods=wanted)
-                assets = build(pending,db,info,body,clothes,sources,report)
-                result = dict(schema=1,key=fingerprint,stock_sha256=stock_id,info=info,
+                assets = build(pending,db,info,body,clothes,sources,report,software=library["driver"]=="WARP")
+                result = dict(schema=1,key=fingerprint,library_sha256=library["sha256"],info=info,
                               assets=assets,files=inventory(pending))
                 raw = json_bytes(result)
                 (pending/"receipt.json").write_bytes(raw)
@@ -133,7 +150,7 @@ def convert(mods,card,output,stock,report,*,rebuild=False,reindex=False):
                     # Only delete the private staging directory made by this call.
                     shutil.rmtree(pending)
     assets = result["assets"]
-    return dict(id=package, path=str(packages/package), cache="hit" if cached else "built",
+    return dict(library=library,id=package, path=str(packages/package), cache="hit" if cached else "built",
                 actor=info["actor"],card=info["card_sha256"],head=assets["head"]["sha256"],
                 revision=assets["revision"],items=assets["items"],presets=assets["presets"],
                 coordinates=assets["coordinates"],body=info["body_guid"],scanned=opened,

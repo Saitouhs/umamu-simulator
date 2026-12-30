@@ -13,7 +13,29 @@ import struct
 import numpy as np
 from PIL import Image
 
-from make_stock import OUTER, document
+OUTER = {
+    "jacket": ("base",0,"KK 校服外套",""),
+    "pleats": ("base",1,"红格校裙","kk-school-0"),
+    "inner": ("base",2,"标准内搭",""),
+    "liner": ("base",3,"标准打底",""),
+    "glove": ("spares",4,"弓道手套",""),
+    "tights": ("spares",5,"薄连裤袜",""),
+    "socks": ("base",6,"白色高筒袜",""),
+    "indoor": ("spares",7,"室内鞋",""),
+    "loafer": ("base",8,"棕色乐福鞋",""),
+    "school01": ("coord0",0,"特雷森校服 · 校内","kk-school01"),
+    "card-2-0": ("coord2",0,"运动上衣",""),
+    "card-2-1": ("coord2",1,"运动短裤",""),
+    "card-2-8": ("coord2",8,"运动鞋",""),
+    "card-3-2": ("coord3",2,"学校泳装",""),
+    "card-5-0": ("coord5",0,"连衣裙","kk-casual"),
+    "card-5-8": ("coord5",8,"凉鞋",""),
+    "card-6-0": ("coord6",0,"睡衣",""),
+}
+
+
+def document(file):
+    return json.loads(file.read_text("utf-8-sig"))
 
 
 class Model:

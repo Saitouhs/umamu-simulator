@@ -23,6 +23,9 @@ var _legacy := false
 var _extra := CheckBox.new()
 var _image := TextureRect.new()
 var _status := Label.new()
+var _details := TextEdit.new()
+var _indexing := false
+var _queue_card := false
 var _progress := ProgressBar.new()
 var _picker := FileDialog.new()
 var _start: Button
@@ -134,11 +137,14 @@ func _build_form() -> void:
 	var form := UI.Base.column(10)
 	UI.expand(form)
 	sides.add_child(form)
-	UI.text(form, "MOD 文件夹或 KK 安装目录", 17, UI.INK)
+	UI.text(form, "KK 安装目录  ·  含 abdata 和 mods", 17, UI.INK)
 	var line := UI.row(form, 8)
-	_folder.placeholder_text = "选择存放 zipmod 的文件夹，支持子目录"
-	_folder.text_submitted.connect(func(_text: String): _import())
-	_folder.text_changed.connect(func(_text: String): _progress.value = 0)
+	_folder.placeholder_text = "选择 Koikatu 安装根目录"
+	_folder.text_submitted.connect(func(_text: String): _import(not _legacy and _card.text.is_empty()))
+	_folder.text_changed.connect(func(_text: String):
+		_progress.value = 0
+		_details.hide()
+		_status.show())
 	_folder.focus_exited.connect(_thumbnail)
 	UI.expand(_folder)
 	line.add_child(_folder)
@@ -163,8 +169,16 @@ func _build_form() -> void:
 	form.add_child(_extra)
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.custom_minimum_size = Vector2(480, 50)
-	_status.text = "选择 MOD 目录和原卡后即可试穿。只读取本机文件，重复打开会复用缓存。"
+	_status.text = "选择安装目录后会自动建立本机原版库。每次读卡都会检查这套 KK 的 MOD。"
 	form.add_child(_status)
+	_details.custom_minimum_size = Vector2(480, 210)
+	_details.editable = false
+	_details.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
+	_details.add_theme_font_size_override("font_size", 14)
+	_details.add_theme_color_override("font_readonly_color", Color("9e2444"))
+	_details.add_theme_stylebox_override("read_only", UI.Base.box(Color("fff6f7"), Color("edc6d0"), 7))
+	_details.hide()
+	form.add_child(_details)
 	_progress.show_percentage = false
 	_progress.custom_minimum_size.y = 9
 	_progress.add_theme_stylebox_override("background", UI.Base.box(UI.Base.LAVENDER, UI.Base.EDGE, 0))
@@ -181,11 +195,13 @@ func _build_form() -> void:
 	_picker.file_mode = FileDialog.FILE_MODE_OPEN_DIR
 	_picker.access = FileDialog.ACCESS_FILESYSTEM
 	_picker.use_native_dialog = true
-	_picker.title = "选择 MOD 文件夹或 KK 根目录"
+	_picker.title = "选择 Koikatu 安装根目录"
 	_picker.dir_selected.connect(func(path: String):
 		_folder.text = path
 		if _legacy:
 			_card.text = path.path_join(LEGACY_CARD)
+		elif _has_tool():
+			_import(true)
 		_thumbnail())
 	add_child(_picker)
 	_card_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
@@ -200,11 +216,11 @@ func _build_form() -> void:
 	_tool_dialog.file_mode = FileDialog.FILE_MODE_OPEN_DIR
 	_tool_dialog.access = FileDialog.ACCESS_FILESYSTEM
 	_tool_dialog.use_native_dialog = true
-	_tool_dialog.title = "选择含有 Runtime 和 Common 的便携工具目录"
+	_tool_dialog.title = "选择包含 Runtime 的便携转换器目录"
 	_tool_dialog.dir_selected.connect(func(path: String):
 		_tool_home = path
 		if not _has_tool():
-			_error("找不到便携运行库。请选中包含 Runtime 和 Common 的目录。")
+			_error("找不到新版便携转换器。请选中含有 Runtime 的工具目录。")
 			return
 		_cache_dir = _tool_home.path_join("Data")
 		_tool_button.hide()
@@ -229,7 +245,7 @@ func _file_path() -> String:
 
 
 func _has_tool() -> bool:
-	return FileAccess.file_exists(_tool_home.path_join("Runtime/pythonw.exe")) and FileAccess.file_exists(_tool_home.path_join("Common/stock.kkd"))
+	return FileAccess.file_exists(_tool_home.path_join("Runtime/pythonw.exe")) and FileAccess.file_exists(_tool_home.path_join("Runtime/Lib/portable/library.py"))
 
 
 func _choose_tool() -> void:
@@ -273,12 +289,13 @@ func _thumbnail() -> void:
 
 
 func _busy(value: bool) -> void:
-	_start.disabled = value
+	var lock_card := value and (not _indexing or _queue_card)
+	_start.disabled = lock_card
 	_browse.disabled = value
 	_extra.disabled = value
-	_card_button.disabled = value or _legacy
+	_card_button.disabled = lock_card or _legacy
 	_tool_button.disabled = value
-	_card.editable = not value and not _legacy
+	_card.editable = not lock_card and not _legacy
 	_back.disabled = value
 	_folder.editable = not value
 	_offline.disabled = value or _package_path.is_empty() or not FileAccess.file_exists(
@@ -288,25 +305,41 @@ func _busy(value: bool) -> void:
 func _error(message: String) -> void:
 	_pid = -1
 	_status.add_theme_color_override("font_color", Color("a7294e"))
+	_indexing = false
+	_queue_card = false
 	_status.text = message
+	_status.visible = not message.contains("\n")
+	_details.visible = not _status.visible
+	_details.text = message
+	_details.scroll_vertical = 0
 	_progress.value = 0
 	_busy(false)
 
 
-func _import() -> void:
+func _import(index_only := false) -> void:
 	if _pid > 0:
+		if _indexing and not index_only and not _file_path().is_empty():
+			_queue_card = true
+			_busy(true)
 		return
+	_details.hide()
+	_status.show()
 	_thumbnail()
-	if not _image.texture:
+	if not index_only and not _image.texture:
 		_error("请选择本机的 KK 角色卡 PNG 原文件。")
 		return
 	if not _path().is_absolute_path() or _path().begins_with("//") or not DirAccess.dir_exists_absolute(_path()):
-		_error("请选择本机 MOD 目录或 KK 根目录。")
+		_error("请选择本机 Koikatu 安装根目录。")
 		return
 	_ticket = Crypto.new().generate_random_bytes(8).hex_encode()
 	var python := _tool_home.path_join("Runtime/pythonw.exe")
 	var flags := PackedStringArray(["-I","-B","-X","utf8","-m","portable","--ticket",_ticket,
-			"--mods",_path(),"--card",_file_path(),"--data",_cache_dir])
+			"--kk-root",_path(),"--data",_cache_dir])
+	_indexing = index_only and not _legacy
+	if _indexing:
+		flags.append("--index-only")
+	else:
+		flags.append_array(PackedStringArray(["--card",_file_path()]))
 	if _legacy:
 		python = OS.get_environment("KK_PYTHON")
 		var script := ProjectSettings.globalize_path("res://tools/kk_wardrobe/read_card.py")
@@ -331,7 +364,7 @@ func _import() -> void:
 	_busy(true)
 	_progress.value = 1
 	_status.add_theme_color_override("font_color", UI.GREY)
-	_status.text = "正在读取原卡…"
+	_status.text = "正在检查本机 KK 原版库…"
 
 
 func _process(delta: float) -> void:
@@ -349,6 +382,15 @@ func _process(delta: float) -> void:
 			_error(status.message)
 			return
 		if status.get("state") == "ready":
+			if _indexing:
+				_pid = -1
+				_indexing = false
+				_busy(false)
+				_status.text = "本机原版库已就绪，选好角色卡后即可试穿。"
+				if _queue_card:
+					_queue_card = false
+					_import()
+				return
 			var id := str(status.get("id", ""))
 			if id.length() != 16 or not id.is_valid_hex_number(false):
 				_error("缓存编号无效。")
@@ -410,6 +452,8 @@ func _source() -> void:
 	panel.queue_free()
 	panel = null
 	_back.text = "返回试衣间"
+	_details.hide()
+	_status.show()
 	_status.text = "重新读取角色卡会重置试穿草稿。可以直接打开上次缓存。"
 	_progress.value = 0
 	_form.show()

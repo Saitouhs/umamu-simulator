@@ -31,15 +31,21 @@ EXPECTED = {
 AUDIT = r"""
 import sys,os
 base=os.path.normcase(os.path.abspath(sys.argv[1]))
+assets=os.path.normcase(os.path.abspath(sys.argv[2]))
 def check(event,args):
     if event in ('subprocess.Popen','os.system','os.startfile','socket.connect','socket.getaddrinfo'):
         raise RuntimeError('unexpected external service '+event)
     if event in ('open','os.listdir','os.scandir') and args and isinstance(args[0],(bytes,str)):
         p=os.path.normcase(os.path.abspath(os.fsdecode(args[0])))
-        if p!=base and not p.startswith(base+os.sep):
-            raise RuntimeError('outside the test tree '+p)
+        if p.endswith(('.kkd','.cal','.rig')) or 'nativelab' in p:
+            raise RuntimeError('unexpected local author data '+p)
+        if p==assets or p.startswith(assets+os.sep):
+            if event=='open' and (args[2] & (os.O_WRONLY|os.O_RDWR|os.O_TRUNC|os.O_CREAT) or not p.endswith('.unity3d')):
+                raise RuntimeError('only read-only KK bundles allowed '+p)
+        elif p!=base and not p.startswith(base+os.sep):
+            raise RuntimeError('outside allowed files '+p)
 sys.addaudithook(check)
-del sys.argv[1]
+del sys.argv[1:3]
 import runpy
 runpy.run_module('portable',run_name='__main__')
 """
@@ -75,8 +81,8 @@ def extract(archive, root):
         for f in z.namelist():
             rel = Path(f)
             assert rel.parts and not rel.is_absolute() and not rel.drive and ".." not in rel.parts
-            assert rel.suffix.lower() not in (".zipmod",".unity3d",".glb",".fbx",".blend",".png",".pdb",".cs")
-            assert not any(d in rel.parts for d in ("Data","LocalHeads","ProbePlayer","UserData",".godot",".git"))
+            assert rel.suffix.lower() not in (".zipmod",".unity3d",".glb",".fbx",".blend",".png",".pdb",".cs",".kkd",".kkdb",".cal",".rig")
+            assert not any(d in rel.parts for d in ("Data","Common","LocalHeads","ProbePlayer","UserData",".godot",".git"))
         z.extractall(root)
     app, = list(root.iterdir())
     sums = (app/"SHA256SUMS.txt").read_text("utf8").splitlines()
@@ -97,6 +103,8 @@ def check_output(row, actor):
     assert row["card"]==meta["card_sha256"]==ref["card"]
     assert row["actor"]==meta["actor"]==actor+"_09_h00"
     assert sorted(m["sha256"] for m in meta["mods"].values())==sorted(ref["mods"])
+    assert meta["shape"]["method"]=="kk-local-curves"
+    assert row["library"]["sha256"]==receipt["library_sha256"]
     assert len(meta["sliders"])==44 and abs(meta["shape"]["head_to_ankle_m"]-1.271477)<.000002
     assert row["mods"]==len(ref["mods"]) and row["items"]==ref["items"]
     assert assets["bones"]==ref["bones"] and assets["coordinates"]==7
@@ -115,7 +123,7 @@ def check_output(row, actor):
         assert sha(path)==mesh["sha256"] and path.read_bytes()[:8]==b"glTF\x02\0\0\0"
 
 
-def test(zip_path, root, card, actor, mods):
+def test(zip_path, root, card, actor, mods, install):
     root.mkdir(parents=True,exist_ok=False)
     app = extract(zip_path, root/"移动路径 portable")
     src = root/"个人素材"
@@ -135,12 +143,12 @@ def test(zip_path, root, card, actor, mods):
     python = app/"Runtime/python.exe"
     record = []
 
-    def run(title, *, png=chosen, folder=target.parent, success=True, normal=False):
+    def run(title, *, png=chosen, folder=target.parent, success=True, normal=False, flags=()):
         # A fresh process for every check. The second pass uses the shipped
         # invocation verbatim, the first includes the additional audit guard.
         token = ("%016x"%(len(record)+1))
-        options = ["-m","portable"] if normal else ["-c",AUDIT,str(root)]
-        cmd = [python,"-I","-B","-X","utf8",*options,"--mods",folder,"--card",png,"--audit","--ticket",token]
+        options = ["-m","portable"] if normal else ["-c",AUDIT,str(root),str(install/"abdata")]
+        cmd = [python,"-I","-B","-X","utf8",*options,"--kk-root",install,*flags,"--mods",folder,"--card",png,"--audit","--ticket",token]
         proc = subprocess.run(cmd,cwd=root,env=env,capture_output=True,timeout=90)
         status = app/"Data/Status"/(token+".json")
         if not status.exists():
@@ -161,20 +169,29 @@ def test(zip_path, root, card, actor, mods):
 
     first = run("empty",normal=False)
     assert first["cache"]=="built" and first["scanned"]==len(selected)
+    assert first["library"]["cache"]=="built" and first["library"]["garments"]==16
+    assert first["library"]["entries"]>=16
+    archive = app/"Data/Libraries"/("kk-"+first["library"]["id"])/"wardrobe.kkdb"
+    assert archive.resolve().is_relative_to(root.resolve()) and sha(archive)==first["library"]["sha256"]
     second = run("warm",normal=True)
+    assert second["library"]["cache"]=="hit"
     assert second["cache"]=="hit" and second["id"]==first["id"]
     missing = root/"缺少组件"
     missing.mkdir()
     for f in selected[:-1]:
         shutil.copyfile(f,missing/f.name)
-    assert "zipmod" in run("missing_after_cached",folder=missing,success=False)["message"]
+    failure = run("missing_after_cached",folder=missing,success=False)
+    assert "zipmod" in failure["message"] and failure["code"]=="missing_mods"
+    assert len(failure["missing"])==1 and failure["missing"][0]["sha256"]==EXPECTED[actor]["mods"][-1]
+    assert failure["missing"][0]["status"]=="missing"
     changed = root/"内容变化"
     changed.mkdir()
     for f in selected:
         shutil.copyfile(f,changed/f.name)
     with (changed/selected[0].name).open("ab") as f:
         f.write(b"QA")
-    assert "不匹配" in run("modified_same_version",folder=changed,success=False)["message"]
+    mismatch = run("modified_same_version",folder=changed,success=False)
+    assert "不匹配" in mismatch["message"] and mismatch["missing"][0]["status"]=="checksum"
     png = root/"普通截图.png"
     original = chosen.read_bytes()
     png.write_bytes(original[:original.index(b"IEND")+8])
@@ -182,6 +199,11 @@ def test(zip_path, root, card, actor, mods):
     assert run("recovered",normal=True)["id"]==first["id"]
     assert all(sha(k)==v for k,v in inputs.items())
     # Only the disposable, generated copy in this test tree is altered.
+    archive.write_bytes(b"QA: interrupted library")
+    repaired = run("broken_library")
+    assert repaired["library"]["cache"]=="built" and repaired["library"]["sha256"]==first["library"]["sha256"]
+    assert repaired["revision"]==first["revision"] and repaired["head"]==first["head"]
+    assert run("reindex",flags=("--reindex",))["library"]["cache"]=="built"
     item = Path(first["path"])/"slots"/first["revision"]/"jacket.glb"
     assert item.resolve().is_relative_to(root.resolve())
     item.write_bytes(b"QA corrupt")
@@ -203,8 +225,9 @@ if __name__=="__main__":
     cli.add_argument("--a",type=Path,required=True)
     cli.add_argument("--b",type=Path,required=True)
     cli.add_argument("--mods",type=Path,nargs="+",required=True)
+    cli.add_argument("--kk-root",type=Path,required=True)
     args=cli.parse_args()
     if not __debug__:
         raise SystemExit("Run the acceptance suite with assertions enabled")
     for name,source in (("1003",args.a),("1019",args.b)):
-        test(args.zip.resolve(),args.work.resolve()/name,source,name,args.mods)
+        test(args.zip.resolve(),args.work.resolve()/name,source,name,args.mods,args.kk_root.resolve())

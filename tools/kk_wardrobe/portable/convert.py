@@ -3,8 +3,10 @@ import json
 from pathlib import Path
 
 from .card import digest, require, unpack
-from .schema import DEFAULT, SCHOOL, SLOTS, body_style, dye_signature, garment_id
+from .schema import DEFAULT, SCHOOL, SLOTS, dye_signature, garment_id
 from .glb import GLB
+from .fit import attach
+from .paint import Painter
 from .pixels import Images
 from .rig import Rig
 from .sources import Sources
@@ -14,9 +16,7 @@ def json_bytes(data):
     return (json.dumps(data,ensure_ascii=False,indent=2,allow_nan=False)+"\n").encode("utf8")
 
 
-def plan(db, info, body, blocks):
-    require(any(row["style"]==body_style(unpack(body)) for row in db["swatches"]),
-            "尚未适配这张卡的皮肤样式或身体插件参数")
+def plan(db, info, blocks):
     templates = db["garments"]
     by_key = {r["key"]:r for r in templates.values()}
     chosen = {k:[] for k in DEFAULT}
@@ -40,7 +40,8 @@ def plan(db, info, body, blocks):
                         "原卡缺少校服 MOD 的准确引用")
             # A suppressed lower layer is never displayed by KK, but its slot
             # must be retained for the next separate top.
-            if desc["dyes"]:
+            suppressed = j==3 and not hidden&4 and by_key[keys[2]]["meta"]["no_shorts"]
+            if desc.get("dyes") and not suppressed:
                 require(dye_signature(row) in desc["dyes"], f"{coord['name']} 的{SLOTS[j]}配色或图案尚未适配")
             keys[j] = desc["key"]
             chosen.setdefault(keys[j],[]).append(i)
@@ -60,15 +61,21 @@ def plan(db, info, body, blocks):
     return [(k,by_key[k],origins) for k,origins in chosen.items()],presets
 
 
-def build(dest, db, info, raw_body, blocks, files, report):
-    pieces,presets = plan(db,info,raw_body,blocks)
+def build(dest, db, info, raw_body, blocks, files, report, *, software=False):
+    report(20,"正在验证头、发、双眼、身体及衣物清单")
+    sources = Sources(files,info,db)
+    attach(db,info,sources)
+    with Painter(software=software) as painter:
+        return render(dest,db,info,raw_body,blocks,files,report,sources,painter)
+
+
+def render(dest, db, info, raw_body, blocks, files, report, sources, painter):
+    pieces,presets = plan(db,info,blocks)
     head_guid = info["references"]["face"]["guid"]
     head = db["profiles"][head_guid]
     body = db["bodies"][info["body_guid"]]
     releases = db["releases"]
-    report(20,"正在验证头、发、双眼、身体及衣物清单")
-    sources = Sources(files,info,db)
-    images = Images(db,info,sources)
+    images = Images(db,info,sources,unpack(raw_body),painter)
     rig = Rig(db["rig"],info["sliders"],SCHOOL in files)
     folder = dest/"slots"/"building"
     folder.mkdir(parents=True)
@@ -92,7 +99,7 @@ def build(dest, db, info, raw_body, blocks, files, report):
                     body_version=releases[info["references"]["body"]["guid"]]["version"],
                     sliders=info["sliders"],body_sha256=info["body_sha256"],head_version=version,
                     head_guid=head_guid,school_version=releases[SCHOOL]["version"] if SCHOOL in files else "",
-                    selected=info["selected"],shoe=info["shoe"],library="",portable=2)
+                    selected=info["selected"],shoe=info["shoe"],library="local-kk",portable=3)
     catalog = dict(schema=1,actor=info["actor"],slots=list(SLOTS),bones=len(rig.names),body=body_row,
                    items={},presets=presets,card=metadata)
     for i,(key,spec,origins) in enumerate(pieces):
@@ -129,7 +136,7 @@ def build(dest, db, info, raw_body, blocks, files, report):
     folder.rename(folder.with_name(rev))
     (dest/"slots/active.json").write_bytes(json_bytes(dict(schema=1,revision=rev)))
     info.update(members=sources.provenance,
-                shape=dict(method="interpolated" if rig.adjusted else "native-reference",
+                shape=dict(method="kk-local-curves",
                            controls=44,head_to_ankle_m=rig.span))
     return dict(head=head_row,body=body_row,bones=len(rig.names),revision=rev,
                 presets=len(presets),items=len(pieces),coordinates=7)

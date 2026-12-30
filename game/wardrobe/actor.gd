@@ -51,7 +51,7 @@ func _accept_card(result: Dictionary, info: Dictionary) -> bool:
 		return false
 	var identity: Array = VERSIONS[actor_id]
 	var topology: Array = BODIES[body_id]
-	var portable: bool = meta.get("portable",0) == 2
+	var portable: bool = Library.is_portable(meta)
 	if portable:
 		if info.get("actor") != actor_id or info.get("body_guid") != body_id or meta.get("head_guid") != identity[1]:
 			return false

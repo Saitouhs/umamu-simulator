@@ -44,7 +44,7 @@ class Cursor:
         return self.take(self.length(size))
 
 
-def sections(raw):
+def sections(raw, *, preset=False):
     require(128 <= len(raw) <= 16 << 20, "请选择 16 MB 以内的原始 KK 角色卡 PNG")
     data = Cursor(raw)
     require(data.take(8) == b"\x89PNG\r\n\x1a\n", "文件不是 PNG")
@@ -76,7 +76,7 @@ def sections(raw):
                 key not in result and end <= pos <= pos + size <= len(payload), "角色卡数据块越界或重复")
         end = pos + size
         result[key] = payload[pos:end]
-    require({"Custom", "Coordinate", "Parameter", "Status", "KKEx"} <= result.keys(),
+    require(({"Coordinate"} if preset else {"Custom", "Coordinate", "Parameter", "Status", "KKEx"}) <= result.keys(),
             "卡中缺少原始角色、服装或 KKEx 的 MOD 引用")
     return result
 

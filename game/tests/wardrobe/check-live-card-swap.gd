@@ -26,7 +26,7 @@ func _pick(index: int, mods_index: int, apply: bool) -> bool:
 		_check(room._tool_button.visible, "Missing tool must have a picker")
 		room._tool_dialog.dir_selected.emit(tool)
 	_check(room._has_tool(), "Portable tool could not be selected")
-	room._picker.dir_selected.emit(roots[mods_index])
+	room._picker.dir_selected.emit(roots[index] if mods_index == index else Room._option("--kk-missing"))
 	room._card_dialog.file_selected.emit(cards[index])
 	_check(room._form.visible and not room._start.disabled, "Input form not ready")
 	room._start.pressed.emit()
@@ -86,7 +86,7 @@ func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	tool = Room._option("--portable-dir")
 	cards = PackedStringArray([Room._option("--input-a"), Room._option("--input-b")])
-	roots = PackedStringArray([Room._option("--mods-a"), Room._option("--mods-b")])
+	roots = PackedStringArray([Room._option("--kk-a"), Room._option("--kk-b")])
 	if "--wardrobe-test" not in args or "--kk-select" not in args or tool.is_empty() \
 			or evidence.is_empty() or not DirAccess.dir_exists_absolute(evidence):
 		quit(1)

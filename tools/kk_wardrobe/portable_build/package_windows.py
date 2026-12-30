@@ -1,7 +1,7 @@
 """Reproducible, offline distribution from a local CPython x64 installation.
 
 There is no installer, pip invocation, network operation or runtime setup.
-The library remains a separately supplied, local-only file.
+The converter builds its private library under Data from each selected installation.
 """
 import argparse
 from hashlib import sha256
@@ -56,8 +56,11 @@ def python_bundle(dest):
     copy(PY/"LICENSE.txt",dest/"Licenses/Python.txt")
     for name in ("_elementtree","pyexpat","_bz2","_lzma","select","_queue"):
         copy(PY/"DLLs"/(name+".pyd"),runtime/(name+".pyd"))
+    copy(PY/"DLLs/_ctypes.pyd",runtime/"_ctypes.pyd")
+    copy(PY/"DLLs/libffi-8.dll",runtime/"libffi-8.dll")
     stdlib = PY/"Lib"
     sources = [stdlib/(n+".py") for n in MODULES] + [stdlib/"xml/__init__.py"]
+    sources.extend(stdlib/"ctypes"/name for name in ("__init__.py","_endian.py"))
     for name in TREES:
         sources.extend((stdlib/name).rglob("*.py"))
     entries = {p.relative_to(stdlib).as_posix():p.read_bytes() for p in sources if p.is_file()}
@@ -76,7 +79,8 @@ def python_bundle(dest):
             raise RuntimeError("Missing notice for "+name)
         for i,file in enumerate(notices):
             copy(Path(dist.locate_file(file)),dest/"Licenses"/f"{name}-{i+1}.txt")
-    for name in ("__init__", "__main__", "assets", "cache","card","convert","glb","pixels","rig","schema","sources"):
+    for name in ("__init__","__main__","assets","cache","card","catalog","convert","fit","glb",
+                 "identities","layout","library","paint","pixels","prefab","rig","schema","shape","sources"):
         copy(TOOLS/"portable"/(name+".py"),runtime/"Lib/portable"/(name+".py"))
     (runtime/"Lib/portable"/"__init__.py").read_text("utf8")
     (dest/"Licenses"/"versions.txt").write_text("CPython "+sys.version.split()[0]+"\n"+
@@ -99,12 +103,11 @@ def seal(dest):
     print("files",len(files)+1,"bytes",sum(p.stat().st_size for p in dest.rglob("*") if p.is_file()))
 
 
-def package(dest,stock,cli_only=False,viewer=None,notices=None):
+def package(dest,cli_only=False,viewer=None,notices=None):
     if dest.exists():
         raise FileExistsError("Choose a new empty destination")
     dest.mkdir(parents=True)
     python_bundle(dest)
-    copy(stock,dest/"Common/stock.kkd")
     if not cli_only:
         launcher(dest)
     if viewer:
@@ -128,7 +131,7 @@ def zip_release(dest, output):
     for p in dest.rglob("*"):
         if not p.is_file():
             continue
-        if p.resolve()!=p or p.suffix.lower() in (".png",".glb",".fbx",".zipmod",".pdb",".unity3d",".blend"):
+        if p.resolve()!=p or p.suffix.lower() in (".png",".glb",".fbx",".zipmod",".pdb",".unity3d",".blend",".kkd",".kkdb"):
             raise ValueError("Unexpected source " + str(p))
         entries[p.relative_to(dest.parent).as_posix()] = p.read_bytes()
     archive(output,entries)
@@ -137,13 +140,12 @@ def zip_release(dest, output):
 
 if __name__=="__main__":
     cli=argparse.ArgumentParser()
-    cli.add_argument("--stock",type=Path,required=True)
     cli.add_argument("--dest",type=Path,required=True)
     cli.add_argument("--cli-only",action="store_true")
     cli.add_argument("--viewer",type=Path)
     cli.add_argument("--notices",type=Path)
     cli.add_argument("--zip",type=Path)
     opts=cli.parse_args()
-    package(opts.dest.resolve(),opts.stock.resolve(),opts.cli_only,opts.viewer,opts.notices)
+    package(opts.dest.resolve(),opts.cli_only,opts.viewer,opts.notices)
     if opts.zip:
         zip_release(opts.dest.resolve(),opts.zip.resolve())

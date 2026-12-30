@@ -88,12 +88,35 @@ def profile(db, info):
 def _candidates(root):
     def error(exc):
         raise Invalid("所选 MOD 子目录无法读取 " + str(exc.filename)) from exc
+    if not root.is_dir():
+        return
     for path, dirs, files in os.walk(root, followlinks=False,onerror=error):
         p = Path(path)
         dirs[:] = sorted(d for d in dirs if not (p/d).is_junction() and not (p/d).is_symlink())
         for name in sorted(files):
             if name.lower().endswith(".zipmod") and not (p/name).is_symlink():
                 yield p/name
+
+
+class MissingMods(Invalid):
+    def __init__(self, folder, wanted, found, bad):
+        self.missing = []
+        lines = []
+        for g in sorted(wanted.keys()-found.keys()):
+            item = wanted[g]
+            detected = sorted(bad.get(g,()))
+            status = ("missing" if not detected else
+                      "checksum" if item["version"] in detected else "version")
+            label = item.get("label","MOD")
+            version = item["version"]
+            self.missing.append(dict(guid=g,label=label,version=version,sha256=item["sha256"],
+                                     status=status,detected=detected))
+            reason = {"missing":"未安装","checksum":"同版本文件内容不匹配",
+                      "version":"版本不符，找到 "+"、".join(detected)[:80]}[status]
+            lines.append(f"{label}  v{version}（{reason}）\n{g}")
+        place = str(folder) if folder.is_dir() else str(folder)+"（目录不存在）"
+        super().__init__(f"缺少 {len(lines)} 个匹配的 MOD（zipmod）。请补齐后重试。\n"
+                         +"检查目录 "+place+"\n"+"\n".join(lines))
 
 
 def discover(folder, wanted, report, hints):
@@ -110,7 +133,7 @@ def discover(folder, wanted, report, hints):
             if not 0 < size <= 256<<20:
                 return
             if len(seen)%800 == 0:
-                report(10, "正在查找卡内 MOD，已检查 %d 个文件" % len(seen))
+                report(17, "正在查找卡内 MOD，已检查 %d 个文件" % len(seen))
             with ZipFile(p) as z:
                 _,guid,version = manifest(z)
             if guid not in wanted or guid in found:
@@ -150,13 +173,8 @@ def discover(folder, wanted, report, hints):
                 visit(path)
                 if found.keys()==wanted.keys():
                     break
-    problems = []
-    for g in wanted.keys()-found.keys():
-        line = g + "  v" + wanted[g]["version"]
-        if g in bad:
-            line += "（找到 " + "、".join(sorted(bad[g]))[:64] + "，版本或文件内容不匹配）"
-        problems.append(line)
-    require(not problems, "缺少匹配的 zipmod，请检查路径及版本\n" + "\n".join(sorted(problems)))
+    if found.keys()!=wanted.keys():
+        raise MissingMods(folder,wanted,found,bad)
     return ({g:v[1] for g,v in found.items()},
             {g:v[0].relative_to(folder).as_posix() for g,v in found.items()},len(seen))
 
@@ -190,9 +208,8 @@ class Sources:
                     tags = [tag for tag in m.findall("./KK_UncensorSelector/body")
                             if tag.findtext("guid")==info["body_guid"]]
                     require(len(tags)==1 and tags[0].findtext("sex")=="Female" and
-                            tags[0].findtext("oo_base/asset")=="p_cf_body_00" and
-                            "abdata/"+tags[0].findtext("oo_base/file")==body["entry"], "身体清单不匹配")
-                    self.add(z,"body",body["entry"],body["sha256"],g)
+                            tags[0].findtext("oo_base/asset")=="p_cf_body_00", "身体清单不匹配")
+                    self.add(z,"body","abdata/"+tags[0].findtext("oo_base/file"),None,g)
                 for role,r in refs.items():
                     if role=="body" or r["guid"]!=g:
                         continue
@@ -203,12 +220,12 @@ class Sources:
                     asset = row["EyeTex" if r["category"]==408 else "MainData"]
                     school = role.startswith("top")
                     spec = db["school"] if school else head["rows"][role]
-                    require(path==spec["entry"] and asset==spec["asset"], "清单实际资源与标识不符")
+                    spec.update(entry=path,asset=asset)
                     key = "school" if school else "iris" if role in ("left","right") else role
                     self.add(z,key,path,spec.get("sha256"),g)
                     if school:
-                        require("abdata/"+row["OverBodyMaskAB"]==spec["masks"] and
-                                row["OverBraMaskAB"]==row["OverBodyMaskAB"], "校服遮罩清单不一致")
+                        spec["masks"] = "abdata/"+row["OverBodyMaskAB"]
+                        require(row["OverBraMaskAB"]==row["OverBodyMaskAB"], "校服遮罩清单不一致")
                         self.add(z,"mask",spec["masks"],None,g)
 
     def add(self,z,kind,name,expected,guid):

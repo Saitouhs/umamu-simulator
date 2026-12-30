@@ -28,11 +28,11 @@ func _shot(name: String) -> void:
 	_check(root.get_texture().get_image().save_png(evidence.path_join(name+".png"))==OK,"Screenshot "+name)
 
 
-func _select(mods: String, card: String, expect: String, order: int) -> bool:
+func _select(installation: String, card: String, expect: String, order: int) -> bool:
 	if room.panel:
 		room.panel.choose_source.emit()
 		await process_frame
-	room._picker.dir_selected.emit(mods)
+	room._picker.dir_selected.emit(installation)
 	room._card_dialog.file_selected.emit(card)
 	_check(room._image.texture!=null,"Decoded original card thumbnail")
 	_check(room._form.visible and not room._start.disabled,"Picker is ready")
@@ -43,6 +43,10 @@ func _select(mods: String, card: String, expect: String, order: int) -> bool:
 	while room._pid>0 and Time.get_ticks_msec()<until:
 		await process_frame
 	if expect.is_empty():
+		_check(room._details.visible and room._details.text.contains("zipmod"),"Missing files are visible")
+		for name in ["0.48.0", "saitou.v028neck.", "uma_school_s_modpack_kai"]:
+			_check(room._details.text.contains(name),"Missing identifier "+name)
+		await _shot("missing-mods")
 		_check(room._pid<=0 and room._form.visible and not room.panel and not room._start.disabled,"Failed conversion leaves picker available")
 		return not failed
 	if not room.panel or not room.panel._fit:
@@ -68,8 +72,8 @@ func _run() -> void:
 		return
 	var a := Room._option("--input-a")
 	var b := Room._option("--input-b")
-	var one := Room._option("--mods-a")
-	var two := Room._option("--mods-b")
+	var one := Room._option("--kk-a")
+	var two := Room._option("--kk-b")
 	room = Room.new()
 	root.add_child(room)
 	await process_frame
@@ -95,7 +99,7 @@ func _run() -> void:
 	var recent := room.actor
 	_check(recent.slots.saved_look()==second,"Second saved look")
 	_check(old.slots.saved_look()==saved,"Kept first bookmark")
-	if not await _select(two,a,"",2):
+	if not await _select(Room._option("--kk-missing"),a,"",2):
 		quit(1)
 		return
 	_check(room.actor==recent and room._status.text.contains("zipmod"),"Missing MOD keeps previous actor")

@@ -11,6 +11,12 @@ var _masks := {}
 var _verified := {}
 
 
+static func is_portable(card: Dictionary) -> bool:
+	# Godot parses a JSON number as float. Array.has uses strict types.
+	var version: Variant = card.get("portable", 0)
+	return version == 2 or version == 3
+
+
 static func _read(path: String) -> Dictionary:
 	if not FileAccess.file_exists(path):
 		return {}
@@ -214,7 +220,7 @@ static func _bind_parts(temp: Node3D, rig: Skeleton3D, row: Dictionary) -> Array
 # preferences. Reject stale IDs after a library rollback before showing it.
 func _bookmark() -> String:
 	var key := "kk-wardrobe-look.json"
-	if data.get("card",{}).get("portable",0)==2:
+	if is_portable(data.get("card",{})):
 		key = "kk-look-" + str(data.card.sha256).left(20) + ".json"
 	if "--wardrobe-test" in OS.get_cmdline_user_args():
 		var folder := OS.get_environment("KK_EVIDENCE")

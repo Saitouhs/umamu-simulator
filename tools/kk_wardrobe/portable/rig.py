@@ -1,4 +1,4 @@
-"""Apply measured KK local shape curves, then skin the user's actual assets."""
+"""Apply local KK body curves, then skin the user's actual assets."""
 import math
 import struct
 
@@ -24,35 +24,10 @@ def matrix(local):
             q*(x*z-y*w)*sx, q*(y*z+x*w)*sy, (1-q*(x*x+y*y))*sz, pz)
 
 
-def evaluate(skeleton, values):
-    reference = skeleton["defaults"]
-    require(len(reference) == len(values) == 44, "需要 44 项原卡体型")
-    if reference == values:
-        return skeleton["world"]
-    local = [row.copy() for row in skeleton["local"]]
-    steps = skeleton["steps"]
-    for i, (value, base) in enumerate(zip(values, reference)):
-        if value == base:
-            continue
-        t = value*steps
-        j = min(steps-1, int(t))
-        alpha = t-j
-        for bone, col, samples in skeleton["curves"][i]:
-            diff = samples[j]*(1.-alpha) + samples[j+1]*alpha
-            if col >= 7:
-                local[bone][col] *= 1. + diff/skeleton["local"][bone][col]
-            else:
-                local[bone][col] += diff
-    world = []
-    for transform, parent in zip(local, skeleton["parents"]):
-        world.append(multiply(IDENTITY if parent < 0 else world[parent], matrix(transform)))
-    return world
-
-
 class Rig:
     def __init__(self, skeleton, values, school):
-        self.world = evaluate(skeleton, values)
-        self.adjusted = skeleton["defaults"] != values
+        from .shape import solve
+        self.world = solve(skeleton, values)
         self.mount = self.world[skeleton["head"]]
         layout = skeleton["full" if school else "standard"]
         self.names = layout["names"]

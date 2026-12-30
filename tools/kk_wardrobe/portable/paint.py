@@ -1,0 +1,200 @@
+"""Small off-screen Direct3D 11 material pass. Uses only Windows system DLLs.
+
+Use the hardware decoder for BC1/3/7 and sRGB, or WARP on headless machines.
+No windows, game binaries, third-party shaders, MOD code or files are loaded.
+"""
+import ctypes as ct
+from contextlib import ExitStack
+import struct
+import sys
+
+from .card import Invalid, require
+
+P, U, I, F = ct.c_void_p, ct.c_uint32, ct.c_int32, ct.c_float
+SIZE = ct.c_size_t
+RGBA, SRGB = 28, 29
+# Input rows follow the Unity texture's original bottom-to-top order.
+# Keeping the render target in that order also avoids a second resample.
+SHADER = b"""
+Texture2D src : register(t0);
+Texture2D mask : register(t1);
+Texture2D clothPattern : register(t2);
+SamplerState tiled : register(s0);
+SamplerState weave : register(s1);
+cbuffer Params : register(b0) {
+    float4 cfg; // inverse output dimensions, operation, layer
+    float4 colors[3];
+    float4 pattern;
+    float4 scale;
+};
+float4 vs(uint id : SV_VertexID) : SV_POSITION {
+    return float4(id == 1 ? 3 : -1, id == 2 ? -3 : 1, 0, 1);
+}
+float4 ps(float4 pos : SV_POSITION) : SV_Target {
+    float2 uv = pos.xy * cfg.xy;
+    float4 v = src.SampleLevel(tiled,uv,0);
+    if (cfg.z == 1) {
+        float3 channels = mask.SampleLevel(tiled,uv,0).rgb;
+        float3 a = colors[0].rgb;
+        if (cfg.w > 0) {
+            float weight = max(1.0-pattern.a,clothPattern.Sample(weave,uv*scale.xy).r);
+            a = lerp(pattern.rgb, a, weight);
+        }
+        float3 base = lerp(float3(1,1,1),a,channels.r);
+        base = lerp(base,colors[1].rgb,channels.g);
+        base = lerp(base,colors[2].rgb,channels.b);
+        v.rgb = saturate(v.rgb)*base;
+    } else if (cfg.z == 2) {
+        float2 mc = mask.SampleLevel(tiled,uv,0).gb;
+        float3 shade = lerp(float3(1,1,1),colors[1].rgb,mc.x*colors[1].a);
+        v.rgb = v.rgb*shade*colors[0].rgb;
+        v.rgb = lerp(v.rgb,v.rgb*colors[2].rgb,mc.y);
+        v.a = 1;
+    }
+    return v;
+}
+"""
+
+
+def _call(obj, method, result, types, *values):
+    fn = ct.cast(obj,ct.POINTER(ct.POINTER(P)))[0][method]
+    return ct.WINFUNCTYPE(result,P,*types)(fn)(obj,*values)
+
+
+def _check(hr):
+    if hr < 0:
+        raise Invalid(f"本机 Direct3D 11 材质转换失败 (0x{hr&0xffffffff:08X})")
+
+
+def _own(stack, handle):
+    require(handle.value, "Direct3D 未返回资源")
+    stack.callback(_call,handle,2,U,())
+    return handle
+
+
+class Painter(ExitStack):
+    def __init__(self, *, software=False):
+        super().__init__()
+        require(sys.platform=="win32" and ct.sizeof(P)==8,"本地建库需要 Windows x64")
+        try:
+            self.open(software)
+        except BaseException:
+            self.close()
+            raise
+
+    def open(self, software):
+        create = ct.WinDLL("d3d11.dll",winmode=0x800).D3D11CreateDevice
+        create.argtypes = (P,U,P,U,P,U,U,P,P,P)
+        create.restype = I
+        self.device, self.ctx = P(), P()
+        for driver in ((5,) if software else (1,5)):
+            # Request FL 11.0 so BC7, vs_5_0 and ps_5_0 are always available.
+            hr = create(None,driver,None,0,ct.byref(U(0xb000)),1,7,ct.byref(self.device),None,ct.byref(self.ctx))
+            if hr>=0:
+                break
+        _check(hr)
+        _own(self,self.device)
+        _own(self,self.ctx)
+        self.driver = "WARP" if driver==5 else "D3D11"
+        compile_ = ct.WinDLL("d3dcompiler_47.dll",winmode=0x800).D3DCompile
+        compile_.argtypes = (ct.c_char_p,SIZE,P,P,P,ct.c_char_p,ct.c_char_p,U,U,P,P)
+        compile_.restype = I
+        for entry,method,bind in ((b"vs",12,11),(b"ps",15,9)):
+            with ExitStack() as scope:
+                code = P()
+                _check(compile_(SHADER,len(SHADER),None,None,None,entry,entry+b"_5_0",0,0,ct.byref(code),None))
+                _own(scope,code)
+                shader = P()
+                _check(_call(self.device,method,I,(P,SIZE,P,P),_call(code,3,P,()),
+                             _call(code,4,SIZE,()),None,ct.byref(shader)))
+                _own(self,shader)
+                _call(self.ctx,bind,None,(P,P,U),shader,None,0)
+        sampler = P()
+        desc = struct.pack("<4IfII6f",0x15,1,1,1,0.,1,1,0.,0.,0.,0.,0.,0.)
+        _check(_call(self.device,23,I,(P,P),desc,ct.byref(sampler)))
+        _own(self,sampler)
+        _call(self.ctx,10,None,(U,U,P),0,1,ct.byref(sampler))
+        # KK uses anisotropic filtering for repeated clothing patterns.
+        fabric = P()
+        desc = struct.pack("<4IfII6f",0x55,1,1,1,0.,2,1,0.,0.,0.,0.,0.,0.)
+        _check(_call(self.device,23,I,(P,P),desc,ct.byref(fabric)))
+        _own(self,fabric)
+        _call(self.ctx,10,None,(U,U,P),1,1,ct.byref(fabric))
+        _call(self.ctx,24,None,(U,),4)
+        self.blend = P()
+        # Match KK's SrcAlpha/OneMinusSrcAlpha for both color and alpha.
+        desc = (U*66)(0,0, 1,5,6,1,5,6,1,15)
+        _check(_call(self.device,20,I,(P,P),desc,ct.byref(self.blend)))
+        _own(self,self.blend)
+
+    def make(self, scope, method, a, b):
+        obj = P()
+        _check(_call(self.device,method,I,(P,P,P),a,b,ct.byref(obj)))
+        return _own(scope,obj)
+
+    def tex(self, scope, w,h,fmt,flags, data=None):
+        usage,access = (0,0) if flags else (3,0x20000)
+        desc = (U*11)(w,h,1,1,fmt,1,0,usage,flags,access,0)
+        return self.make(scope,5,desc,data)
+
+    def upload(self, scope, image):
+        w,h,kind,srgb,pixels = image
+        require(kind in (3,4,10,12,25) and 0<w<=4096 and 0<h<=4096,
+                "不支持的 KK 贴图格式或尺寸 "+str(kind))
+        if kind in (3,4):
+            count = w*h
+            require(len(pixels)>=count*kind, "KK 贴图不完整")
+            if kind==3:
+                rgba = bytearray(count*4)
+                for j in range(3):
+                    rgba[j::4] = pixels[j:count*3:3]
+                rgba[3::4] = b"\xff"*count
+                pixels = rgba
+            pitch,fmt,size = w*4,RGBA,count*4
+        else:
+            pitch = ((w+3)//4)*(8 if kind==10 else 16)
+            fmt = {10:71,12:77,25:98}[kind]
+            size = pitch*((h+3)//4)
+            require(len(pixels)>=size,"KK 压缩纹理不完整")
+        buf = ct.c_char_p(bytes(pixels[:size]))
+        sub = struct.pack("<QII",ct.cast(buf,P).value,pitch,size)
+        tex = self.tex(scope,w,h,fmt+int(srgb),8,sub)
+        return self.make(scope,7,tex,None)
+
+    def render(self, image, *, mask=None, pattern=None, output_size=None, output_srgb=True,
+               operation=0, colors=None, accent=(1,1,1,1), repeat=(1,1)):
+        w,h = output_size or image[:2]
+        require(0<w<=4096 and 0<h<=4096, "贴图输出尺寸不合法")
+        with ExitStack() as scope:
+            views = (P*4)(*(self.upload(scope,im) if im else None for im in (image,mask,pattern,None)))
+            _call(self.ctx,8,None,(U,U,P),0,4,views)
+            params = [1./w,1./h,operation,float(pattern is not None)]
+            for c in (colors or [(1,1,1,1)]*3):
+                params.extend(c)
+            params.extend(accent)
+            params.extend((*repeat,0.,0.))
+            raw = ct.c_char_p(struct.pack("<24f",*params))
+            data = struct.pack("<QII",ct.cast(raw,P).value,0,0)
+            constants = self.make(scope,3,(U*6)(96,1,4,0,0,0),data)
+            _call(self.ctx,16,None,(U,U,P),0,1,ct.byref(constants))
+            fmt = SRGB if output_srgb else RGBA
+            target = self.tex(scope,w,h,fmt,32)
+            view = self.make(scope,9,target,None)
+            _call(self.ctx,33,None,(U,P,P),1,ct.byref(view),None)
+            _call(self.ctx,44,None,(U,P),1,(F*6)(0,0,w,h,0,1))
+            _call(self.ctx,35,None,(P,P,U),self.blend if operation==1 else None,None,0xffffffff)
+            if operation==1:
+                _call(self.ctx,50,None,(P,P),view,(F*4)())
+            _call(self.ctx,13,None,(U,U),3,0)
+            _call(self.ctx,33,None,(U,P,P),0,None,None)
+            _call(self.ctx,8,None,(U,U,P),0,4,(P*4)())
+            stage = self.tex(scope,w,h,fmt,0)
+            _call(self.ctx,47,None,(P,P),stage,target)
+            mapped = (P*2)()
+            _check(_call(self.ctx,14,I,(P,U,U,U,P),stage,0,1,0,mapped))
+            try:
+                data, pitch = mapped[0],mapped[1]&0xffffffff
+                require(data and pitch>=4*w, "无法读回本机渲染结果")
+                return bytearray(b"".join(ct.string_at(data+y*pitch,w*4) for y in range(h)))
+            finally:
+                _call(self.ctx,15,None,(P,U),stage,0)

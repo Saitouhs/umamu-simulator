@@ -1,6 +1,6 @@
 """Small read-only UnityFS reader for KK's 5.6 files (serialized version 17).
 
-Only Mesh and Texture2D data are interpreted. We never instantiate scripts, run a
+Read resource tables, mesh, texture and prefab records without loading Unity. We never instantiate scripts, run a
 game, resolve a path from a bundle or extract a zip member to the filesystem.
 """
 import struct
@@ -48,9 +48,9 @@ class Stream:
         return self.take(count * width)
 
 
-def _expand(src, size, flags):
+def _expand(src, size, flags, limit=128 << 20):
     method = flags & 63
-    require(method in (0, 2, 3) and 0 < size <= 128 << 20, "仅支持 KK 原始或 LZ4 资源")
+    require(method in (0, 2, 3) and 0 < size <= limit, "仅支持 KK 原始或 LZ4 资源")
     if not method:
         require(len(src) == size, "UnityFS 数据长度不符")
         return src
@@ -59,7 +59,7 @@ def _expand(src, size, flags):
     return result
 
 
-def unpack_bundle(raw):
+def unpack_bundle(raw, limit=128 << 20):
     file = Stream(raw)
     require(file.terminated() == b"UnityFS" and file.read(">I")[0] == 6, "需要 KK UnityFS 6 资源")
     file.terminated()
@@ -73,11 +73,14 @@ def unpack_bundle(raw):
     require(1 <= count <= 4096, "UnityFS 数据段数量有误")
     blocks = [table.read(">IIH") for _ in range(count)]
     total = sum(row[0] for row in blocks)
-    require(total <= 128 << 20 and table.read(">I")[0] == 1, "需要单个不超过 128 MB 的 KK 资源")
+    require(total <= limit and table.read(">I")[0] == 1, "需要单个符合大小限制的 KK 资源")
     offset, size, _ = table.read(">QQI")
     require(table.terminated().startswith(b"CAB-") and offset == 0 and size == total,
             "不支持的外部资源引用")
-    chunks = [_expand(file.take(n), length, code) for length, n, code in blocks]
+    if all(not (code & 63) and n == length for length,n,code in blocks):
+        chunks = [file.take(total)]
+    else:
+        chunks = [_expand(file.take(n), length, code, limit) for length, n, code in blocks]
     require(file.p == len(raw), "UnityFS 尾部长度不符")
     return chunks[0] if len(chunks) == 1 else b"".join(chunks)
 
@@ -86,8 +89,8 @@ class Archive:
     MESH = 43
     IMAGE = 28
 
-    def __init__(self, raw):
-        self.data = unpack_bundle(raw)
+    def __init__(self, raw, *, local=False):
+        self.data = unpack_bundle(raw, (768 if local else 128) << 20)
         f = Stream(self.data)
         _, length, version, base = f.read(">IIII")
         require(version == 17 and length == len(self.data) and f.take(4)[0] == 0,
@@ -107,27 +110,47 @@ class Archive:
         objects = f.u()
         require(objects <= 200000, "资源对象过多")
         self.index = {}
+        self.records = {}
+        self.groups = {}
         for _ in range(objects):
             f.align()
-            _, pos, n, kind = f.read("<qIII")
+            path_id, pos, n, kind = f.read("<qIII")
             require(kind < len(types) and base + pos + n <= length, "Unity 对象越界")
             cls = types[kind]
+            if cls in (1,4,21,28,43,49,114,137):
+                self.records[path_id] = (cls,base+pos,n)
+                self.groups.setdefault(cls,[]).append(path_id)
             if cls in (self.MESH, self.IMAGE):
                 view = f.buf[base+pos:base+pos+n]
                 name = Stream(view).string()
                 self.index.setdefault((cls, name), []).append(view)
         require(f.p <= base, "Unity 目录损坏")
 
-    def image(self, name):
+    def entry(self, path_id, kind):
+        record = self.records.get(path_id)
+        require(record and record[0] == kind, "缺少对应的 KK 本地资源对象")
+        _, start, size = record
+        return Stream(memoryview(self.data)[start:start+size])
+
+    def text_assets(self):
+        for path_id in self.groups.get(49,()):
+            stream = self.entry(path_id,49)
+            yield stream.string(), bytes(stream.array(1,16 << 20))
+
+    def image(self, name, *, with_space=False):
         matches = self.index.get((self.IMAGE, name), ())
         require(len(matches) == 1, "贴图缺失或同名 " + name)
         f = Stream(matches[0])
         f.string()
         width, height, _, fmt = f.read("<IIII")
         require(0 < width <= 4096 and 0 < height <= 4096, "纹理尺寸超限")
-        f.take(40)
+        f.take(36)
+        space = f.u()
         texels = f.array(1, 96 << 20)
         require(bool(texels), "未包含纹理像素 " + name)
+        if with_space:
+            require(space in (0,1), "不识别的纹理色彩空间 "+name)
+            return width,height,fmt,bool(space),texels
         return width, height, fmt, texels
 
     def mesh(self, name, count):

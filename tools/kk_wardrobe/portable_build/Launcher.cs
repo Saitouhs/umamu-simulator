@@ -18,6 +18,9 @@ namespace KKPortable
         readonly JavaScriptSerializer json = new JavaScriptSerializer();
         readonly ToolTip help = new ToolTip { AutoPopDelay=16000, InitialDelay=450 };
         readonly Timer timer = new Timer { Interval=120 };
+        readonly Timer idle = new Timer { Interval=650 };
+        readonly TextBox detail = new TextBox();
+        bool indexing, queued;
         readonly TextBox mods = new TextBox(), card = new TextBox();
         readonly Button browse = new Button(), pick = new Button(), run = new Button();
         readonly Button output = new Button(), preview = new Button();
@@ -75,21 +78,32 @@ namespace KKPortable
             Controls.Add(pane);
             LabelAt(identity,"未选择角色卡",30,374,205,32,10,true,ink);
             identity.TextAlign=ContentAlignment.MiddleCenter;
-            LabelAt(new Label(),"1    MOD 文件夹",258,102,450,28,11,true,ink);
+            LabelAt(new Label(),"1    KK 安装目录",258,102,450,28,11,true,ink);
             Field(mods,"mods",260,137,414);
             ActionButton(browse,"浏览…",684,133,101,37,false,ChooseFolder);
-            LabelAt(new Label(),"可选择 KK 根目录、mods 或单独整理的 zipmod 文件夹",259,174,525,24,9,false,gray);
+            LabelAt(new Label(),"选择含 abdata 的 Koikatu 根目录。首次使用会在本机自动建库。",259,174,525,24,9,false,gray);
             LabelAt(new Label(),"2    原始角色卡",258,216,450,27,11,true,ink);
             Field(card,"card",260,251,414);
             ActionButton(pick,"选卡…",684,247,101,37,false,ChooseCard);
-            LabelAt(new Label(),"使用含角色数据的 PNG 原文件，支持放在 MOD 目录之外",259,288,525,24,9,false,gray);
+            LabelAt(new Label(),"使用含角色数据的 PNG 原文件。MOD 从所选 KK 的 mods 读取。",259,288,525,24,9,false,gray);
 
             bar.SetBounds(261,332,523,7);
             bar.Minimum=0;bar.Maximum=100;
             Controls.Add(bar);
-            LabelAt(status,"选好路径和卡片后即可转换。已有缓存会自动复用。",258,348,527,74,10,false,gray);
+            LabelAt(status,"选择安装目录后将自动建库。已有缓存会自动复用。",258,348,527,52,10,false,gray);
             status.TextAlign=ContentAlignment.TopLeft;
             status.AutoEllipsis=true;
+            detail.Name="details";
+            detail.SetBounds(32,411,752,130);
+            detail.ReadOnly=true;
+            detail.Multiline=true;
+            detail.ScrollBars=ScrollBars.Vertical;
+            detail.BackColor=Color.FromArgb(255,248,249);
+            detail.ForeColor=Color.FromArgb(127,36,59);
+            detail.BorderStyle=BorderStyle.FixedSingle;
+            detail.Font=FontAt(9);
+            detail.Visible=false;
+            Controls.Add(detail);
             ActionButton(output,"打开资源目录",32,434,180,44,false,OpenOutput);
             ActionButton(preview,"进入试衣间",433,434,161,44,false,OpenPreview);
             preview.Visible=viewer;
@@ -102,20 +116,26 @@ namespace KKPortable
             card.TextChanged+=delegate { Changed(true); ShowEnd(card); };
             card.Leave+=delegate { LoadPortrait(); };
             timer.Tick+=Poll;
+            idle.Tick+=delegate {
+                idle.Stop();
+                if(worker==null && ValidInstall(Clean(mods))) StartConversion(true);
+            };
             DragEnter+=delegate(object sender,DragEventArgs e) {
-                if(worker==null && e.Data.GetDataPresent(DataFormats.FileDrop))e.Effect=DragDropEffects.Copy;
+                if((worker==null || indexing) && e.Data.GetDataPresent(DataFormats.FileDrop))e.Effect=DragDropEffects.Copy;
             };
             DragDrop+=delegate(object sender,DragEventArgs e) {
-                if(worker==null)SelectPaths((string[])e.Data.GetData(DataFormats.FileDrop));
+                if(worker==null || (indexing && !queued))SelectPaths((string[])e.Data.GetData(DataFormats.FileDrop));
             };
             FormClosing+=delegate(object sender,FormClosingEventArgs e) {
-                timer.Stop();
+                idle.Stop();timer.Stop();
                 if(worker!=null)worker.Dispose(); // A running write finishes atomically even if the UI exits.
             };
             try {
                 if(File.Exists(Settings)) {
                     var cfg=Read(Settings);
-                    if(cfg.ContainsKey("mods") && Directory.Exists(Str(cfg,"mods")))mods.Text=Str(cfg,"mods");
+                    string root=cfg.ContainsKey("kk_root")?Str(cfg,"kk_root"):"";
+                    if(String.IsNullOrEmpty(root) && cfg.ContainsKey("mods"))root=Str(cfg,"mods");
+                    if(ValidInstall(root))mods.Text=root;
                     if(cfg.ContainsKey("card") && File.Exists(Str(cfg,"card")))card.Text=Str(cfg,"card");
                 }
             } catch(Exception) { /* Invalid preferences should not prevent startup. */ }
@@ -181,33 +201,64 @@ namespace KKPortable
             field.Select(field.Text.Length,0);
             field.ScrollToCaret();
         }
+        bool ValidInstall(string value) {
+            if(!Local(value))return false;
+            try {
+                var dir=new DirectoryInfo(value);
+                if((dir.Name.Equals("mods",StringComparison.OrdinalIgnoreCase) ||
+                    dir.Name.Equals("abdata",StringComparison.OrdinalIgnoreCase)) && dir.Parent!=null)dir=dir.Parent;
+                return Directory.Exists(Path.Combine(dir.FullName,"abdata"));
+            } catch(Exception) { return false; }
+        }
+        int expanded;
+        void Details(string message) {
+            bool show=!String.IsNullOrEmpty(message);
+            if(show && expanded==0) {
+                int space=Screen.FromControl(this).WorkingArea.Height-Height-16;
+                expanded=Math.Max(60,Math.Min(run.Height*3,space));
+                ClientSize=new Size(ClientSize.Width,ClientSize.Height+expanded);
+                foreach(var button in new[]{run,preview,output})button.Top+=expanded;
+                detail.Height=run.Top-detail.Top-9;
+                if(Bottom>Screen.FromControl(this).WorkingArea.Bottom)
+                    Top=Math.Max(Screen.FromControl(this).WorkingArea.Top,Screen.FromControl(this).WorkingArea.Bottom-Height);
+            } else if(!show && expanded!=0) {
+                foreach(var button in new[]{run,preview,output})button.Top-=expanded;
+                ClientSize=new Size(ClientSize.Width,ClientSize.Height-expanded);
+                expanded=0;
+            }
+            detail.Visible=show;
+            detail.Text=show?message.Replace("\r\n","\n").Replace("\n","\r\n"):"";
+            if(show) { detail.BringToFront();detail.SelectionStart=0;detail.ScrollToCaret(); }
+        }
         void Changed(bool png) {
-            if(worker!=null)return;
+            if(worker!=null && !indexing)return;
+            if(!png) { idle.Stop();idle.Start(); }
+            Details("");
             if(png) {
                 if(image.Image!=null)image.Image.Dispose();
                 image.Image=null;
                 placeholder.Visible=true;
                 identity.Text="未选择角色卡";
             }
+            if(indexing)return;
             bar.Value=0;
             help.SetToolTip(status,"");
             output.Enabled=preview.Enabled=false;
             result="";
             status.ForeColor=gray;
-            status.Text="选好路径和卡片后即可转换。已有缓存会自动复用。";
+            status.Text="选择安装目录后将自动建库。已有缓存会自动复用。";
         }
         void SelectPaths(string[] args) {
             if(args!=null)foreach(string p in args) {
                 if(!Local(p))continue;
-                if(Directory.Exists(p))mods.Text=p;
+                if(Directory.Exists(p) && worker==null)mods.Text=p;
                 else if(p.EndsWith(".png",StringComparison.OrdinalIgnoreCase))card.Text=p;
-                else if(p.EndsWith(".zipmod",StringComparison.OrdinalIgnoreCase))mods.Text=Path.GetDirectoryName(p);
             }
             LoadPortrait();
         }
         void ChooseFolder(object sender,EventArgs e) {
             using(var d=new FolderBrowserDialog()) {
-                d.Description="请选择存有 zipmod 的文件夹，也可以选择 KK 根目录。";
+                d.Description="请选择含有 abdata 和 mods 的 Koikatu 根目录。";
                 d.ShowNewFolderButton=false;
                 if(Local(Clean(mods)) && Directory.Exists(Clean(mods)))d.SelectedPath=Clean(mods);
                 if(d.ShowDialog(this)==DialogResult.OK)mods.Text=d.SelectedPath;
@@ -248,44 +299,63 @@ namespace KKPortable
             } catch(Exception) { placeholder.Visible=true; }
         }
         void Busy(bool value) {
-            run.Enabled=browse.Enabled=pick.Enabled=!value;
-            card.ReadOnly=mods.ReadOnly=value;
+            browse.Enabled=!value;
+            run.Enabled=pick.Enabled=!value || indexing;
+            mods.ReadOnly=value;
+            card.ReadOnly=value && !indexing;
             if(value)output.Enabled=preview.Enabled=false;
         }
         void Error(string message) {
             status.ForeColor=Color.FromArgb(167,39,73);
-            status.Text=message;
+            int line=message.IndexOf('\n');
+            status.Text=line<0?message:message.Substring(0,line).TrimEnd();
+            Details(line<0?"":message.Substring(line+1));
             help.SetToolTip(status,message);
             bar.Value=0;
             Busy(false);
         }
         void BeginConversion(object sender,EventArgs e) {
-            if(worker!=null)return;
+            idle.Stop();
+            if(worker!=null) {
+                if(indexing && File.Exists(Clean(card))) {
+                    queued=true;
+                    run.Enabled=false;
+                    pick.Enabled=false;
+                    card.ReadOnly=true;
+                }
+                return;
+            }
+            StartConversion(false);
+        }
+        void StartConversion(bool indexOnly) {
             try {
+                Details("");
                 string m=Clean(mods),p=Clean(card);
-                if(!Local(m) || !Directory.Exists(m)){Error("请先选择本机 MOD 文件夹。");return;}
-                if(!Local(p) || !File.Exists(p)){Error("请选择本机角色卡 PNG 原文件。");return;}
+                if(!ValidInstall(m)){Error("请选择含有 abdata 的 Koikatu 安装目录。");return;}
+                if(!indexOnly && (!Local(p) || !File.Exists(p))){Error("请选择本机角色卡 PNG 原文件。");return;}
                 LoadPortrait();
-                if(!File.Exists(Python)||!File.Exists(Path.Combine(home,"Common","stock.kkd"))) {
+                if(!File.Exists(Python)||!File.Exists(Path.Combine(home,"Runtime","Lib","portable","library.py"))) {
                     Error("缺少便携运行库。请完整解压压缩包后再启动。");return;
                 }
                 Directory.CreateDirectory(Data);
                 ticket=Guid.NewGuid().ToString("N").Substring(0,16);
+                indexing=indexOnly;queued=false;
                 Busy(true);bar.Value=1;
                 status.ForeColor=gray;
-                status.Text="正在读取角色卡与 MOD…";
-                var start=new ProcessStartInfo(Python,"-I -B -X utf8 -m portable --mods "+Q(m)+" --card "+Q(p)+
+                status.Text="正在检查这套 KK 的原版库…";
+                var start=new ProcessStartInfo(Python,"-I -B -X utf8 -m portable --kk-root "+Q(m)+(indexOnly?" --index-only":" --card "+Q(p))+
                     " --data "+Q(Data)+" --ticket "+ticket) {
                     UseShellExecute=false,WorkingDirectory=home,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden
                 };
                 worker=Process.Start(start);
                 timer.Start();
-            } catch(Exception ex) { Error("工具启动失败，请确认解压目录可写。\r\n"+ex.Message); }
+            } catch(Exception ex) { Finish();Error("工具启动失败，请确认解压目录可写。\r\n"+ex.Message); }
         }
         void Finish() {
             timer.Stop();
             if(worker!=null)worker.Dispose();
             worker=null;
+            indexing=queued=false;
             Busy(false);
         }
         void Poll(object sender,EventArgs e) {
@@ -299,7 +369,17 @@ namespace KKPortable
                     status.Text=Str(data,"message");
                     if(Str(data,"state")=="error") { Finish();Error(status.Text);return; }
                     if(Str(data,"state")=="ready") {
-                        string id=Str(data,"id");
+                        var lib=(Dictionary<string,object>)data["library"];
+                    string library=(Str(lib,"cache")=="hit"?"复用":"新建")+"本机原版库 · "+Str(lib,"entries")+" 条记录";
+                    if(indexing) {
+                        bool next=queued;
+                        Finish();
+                        status.ForeColor=teal;
+                        status.Text=library+"。请选择角色卡开始转换。";
+                        if(next)StartConversion(false);
+                        return;
+                    }
+                    string id=Str(data,"id");
                         if(id.Length!=16 || !System.Text.RegularExpressions.Regex.IsMatch(id,"^[0-9a-f]+$"))
                             throw new InvalidDataException("无效的缓存标识");
                         result=Path.Combine(Data,"Packages",id);
@@ -310,12 +390,12 @@ namespace KKPortable
                         ShowEnd(mods);ShowEnd(card);
                         identity.Text=Str(data,"actor").Replace("_","  ·  ");
                         status.ForeColor=teal;
-                        status.Text=Str(data,"message")+"   ·   "+Str(data,"seconds")+" 秒\r\n"+
+                        status.Text=Str(data,"message")+"   ·   "+Str(data,"seconds")+" 秒    /    "+library+"\r\n"+
                             Str(data,"mods")+" 个 MOD    /    "+Str(data,"items")+" 件衣物    /    "+
                             Str(data,"coordinates")+" 套原卡搭配";
                         output.Enabled=true;preview.Enabled=viewer;
                         help.SetToolTip(status,"资源已保存到 "+ result);
-                        try { File.WriteAllText(Settings,json.Serialize(new {mods=Clean(mods),card=Clean(card)}),new UTF8Encoding(false)); }
+                        try { File.WriteAllText(Settings,json.Serialize(new {kk_root=Clean(mods),card=Clean(card)}),new UTF8Encoding(false)); }
                         catch(IOException) {}
                         if(viewer)OpenPreview(this,EventArgs.Empty);
                         return;
