@@ -7,6 +7,7 @@ import sys
 
 from .card import digest, require
 from .rig import StockMesh
+from .eye_depth import iris_correction
 
 
 class GLB:
@@ -17,6 +18,7 @@ class GLB:
         self.textures = {}
         self.stats = []
         self.arms = []
+        self.eyes = {}
         self.doc = dict(asset=dict(version="2.0",generator="KK Wardrobe portable"),
                         scene=0,scenes=[dict(nodes=[])],nodes=[],meshes=[],materials=[],
                         accessors=[],bufferViews=[],textures=[],images=[])
@@ -110,6 +112,8 @@ class GLB:
                     colors.extend((0.,0.,min(1.,max(0.,.5+.5*x)),1.))
                 if slot==0 and 1.165<y<1.34 and abs(z)<.135:
                     self.arms.append(x)
+        if self.head and name in ("cf_Ohitomi_L","cf_Ohitomi_R","cf_Ohitomi_L02","cf_Ohitomi_R02"):
+            self.eyes[name]=(list(struct.iter_unpack("<3f",xyz)),mesh.faces)
         low = [min(xyz[k::3]) for k in range(3)]
         high = [max(xyz[k::3]) for k in range(3)]
         require(all(math.isfinite(x) and abs(x)<5. for x in [*low,*high]), "网格范围异常 " + name)
@@ -144,6 +148,27 @@ class GLB:
         self.doc["nodes"].append(node)
         self.stats.append(dict(name=name,vertices=mesh.count,referenced=len(used),triangles=triangles,
                                minimum=low,maximum=high))
+
+    def align_eyes(self, info):
+        """Use posed vertex positions, including ABMX, before sealing the head."""
+        for side in ("L","R"):
+            white="cf_Ohitomi_"+side
+            pupil=white+"02"
+            distance=iris_correction(self.eyes.get(white),self.eyes.get(pupil))
+            if not distance:
+                continue
+            index=next(i for i,m in enumerate(self.stats) if m["name"]==pupil)
+            attributes=self.doc["meshes"][index]["primitives"][0]["attributes"]
+            accessor=self.doc["accessors"][attributes["POSITION"]]
+            start=self.doc["bufferViews"][accessor["bufferView"]]["byteOffset"]
+            z=array("f",(p[2]+distance for p in self.eyes[pupil][0]))
+            for i,value in enumerate(z):
+                struct.pack_into("<f",self.bin,start+12*i+8,value)
+            for key,bound,limit in (("min","minimum",min),("max","maximum",max)):
+                accessor[key][2]=self.stats[index][bound][2]=limit(z)
+            info.setdefault("iris_depth_m",{})[side]=distance
+        if info.get("iris_depth_m"):
+            info.setdefault("approximations",[]).append("已按眼白表面校正被遮挡的虹膜深度")
 
     def cuffs(self):
         lengths = []

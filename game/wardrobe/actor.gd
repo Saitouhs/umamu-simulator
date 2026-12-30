@@ -12,6 +12,8 @@ var slots := Library.new()
 var _card_head := ""
 var _head_asset := ""
 var packages: Dictionary = {}
+# Captured from the file picker or the local binding, never from the imported package.
+var source: Dictionary = {}
 
 
 func open_package(path: String, result: Dictionary = {}) -> bool:
@@ -39,6 +41,26 @@ func open_package(path: String, result: Dictionary = {}) -> bool:
 			return false
 	packages = sources
 	body_path = slots.folder.path_join(slots.data.body.file)
+	return true
+
+
+func extends_outfits(previous: RefCounted) -> bool:
+	var current := slots.data
+	var prior: Dictionary = previous.slots.data
+	if current.card.get("portable")!=5 or prior.card.get("portable")!=5 or current.presets.size()!=prior.presets.size():
+		return false
+	for name: String in ["sha256","head_sha256","body_sha256","body_guid","selected","sliders"]:
+		if current.card.get(name)!=prior.card.get(name):
+			return false
+	for field: String in ["items","accessories"]:
+		for key: String in prior[field]:
+			if current[field].get(key,{}).get("sha256")!=prior[field][key].sha256:
+				return false
+	for i in range(1,prior.presets.size()):
+		if current.presets[i].get("block")!=prior.presets[i].get("block"):
+			return false
+		if not prior.presets[i].get("deferred",false) and current.presets[i]!=prior.presets[i]:
+			return false
 	return true
 
 
@@ -144,6 +166,19 @@ func _accept_card(result: Dictionary, info: Dictionary) -> bool:
 		if not (slider is int or slider is float) or not is_finite(slider) or slider < -3. or slider > 4.:
 			return false
 	var seen := {}
+	var partial: bool = meta.get("portable")==5
+	var loaded: Variant = info.get("loaded",[])
+	var checked := {}
+	if partial:
+		if not loaded is Array or loaded.is_empty() or loaded[0]!=meta.get("selected"):
+			return false
+		for coordinate_id: Variant in loaded:
+			if not (coordinate_id is float or coordinate_id is int) or coordinate_id!=int(coordinate_id):
+				return false
+			var number := int(coordinate_id)
+			if number < 0 or number >= count or checked.has(number):
+				return false
+			checked[number] = true
 	for i in slots.data.presets.size():
 		var row: Dictionary = slots.data.presets[i]
 		if not row.has("coordinate"):
@@ -155,6 +190,13 @@ func _accept_card(result: Dictionary, info: Dictionary) -> bool:
 			var coordinate: Dictionary = info.coordinates[index]
 			if coordinate.get("ids")!=row.ids or coordinate.get("sha256")!=row.get("block") or coordinate.get("index")!=index:
 				return false
+		seen[index] = i
+		if partial:
+			var deferred: bool = row.get("deferred",false)
+			if index!=i-1 or deferred==checked.has(index):
+				return false
+			if deferred:
+				continue
 		var visible := int(slots.resolve(slots.preset(i)).visible)
 		if visible!=int(row.get("native_visible",-1)):
 			return false
@@ -163,7 +205,6 @@ func _accept_card(result: Dictionary, info: Dictionary) -> bool:
 				var part: Dictionary = slots.data.items[row.items[j]]
 				if int(part.native)!=int(row.ids[j]) or not index in part.get("from_card",[]):
 					return false
-		seen[index] = i
 	if seen.size()!=count or not seen.has(int(meta.selected)):
 		return false
 	var first := slots.preset(seen[int(meta.selected)])

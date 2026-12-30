@@ -205,7 +205,7 @@ def solve(skeleton, values, info=None, normal_world=None):
         tuned = deform(dict(zip(names,skeleton["local"])),skeleton["tracks"],values)
         if info:
             from .extensions import adjust
-            adjust(info,zip(names,skeleton["local"]),tuned)
+            adjust(info,zip(names,skeleton["local"]),tuned,aliases=skeleton.get("joint_aliases"))
         result = []
         collapsed = [n for n in names if 0. in tuned[n][7:]]
         if info and collapsed:

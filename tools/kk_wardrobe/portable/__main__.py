@@ -40,6 +40,9 @@ def main():
     cli.add_argument("--ticket",default=secrets.token_hex(8))
     cli.add_argument("--rebuild",action="store_true")
     cli.add_argument("--reindex",action="store_true")
+    cli.add_argument("--current",action="store_true",help="优先转换原卡当前穿着，其他搭配按需补齐")
+    cli.add_argument("--extend",help="已校验的本机按需缓存包编号，搭配 --coordinate 使用")
+    cli.add_argument("--coordinate",type=int,help="补充转换原卡搭配，从 0 开始")
     cli.add_argument("--audit",action="store_true")
     args = cli.parse_args()
     if len(args.ticket)!=16 or any(c not in "0123456789abcdef" for c in args.ticket):
@@ -63,7 +66,8 @@ def main():
 
     try:
         result = convert(kk,args.card,folder,report,mods=args.mods if args.kk_root else None,
-                         rebuild=args.rebuild,reindex=args.reindex,software=args.software)
+                         rebuild=args.rebuild,reindex=args.reindex,software=args.software,
+                         current=args.current,extend=args.extend,coordinate=args.coordinate)
         if args.audit:
             result["runtime"] = audit()
         action = "原版库已就绪" if args.index_only else ("已加载缓存" if result["cache"]=="hit" else "转换完成")

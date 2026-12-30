@@ -40,25 +40,52 @@ def base_rig(archive, categories):
 
 
 def indices(rig, lib, bones, *, graft=False):
-    """Append garment-local chains while preserving the body bone remap."""
-    names = rig["kk_names"]
-    by_name = {n:i for i,n in enumerate(names)}
+    """Bind to body joints by name, to garment joints by rest chain.
+
+    Two garments may both call a chain Sp_Hi_MSkirt0_* but parent and
+    position it differently. Never move a previous outfit's bind pose.
+    """
+    names=rig["kk_names"]
+    fixed=rig.get("body_joints",len(names))
+    by_name={name:i for i,name in enumerate(names)}
+    aliases=rig.setdefault("joint_aliases",{})
+    variants={(aliases.get(names[i],names[i]),rig["parents"][i],tuple(rig["local"][i])):i
+              for i in range(fixed,len(names))}
+    mapped={}
+
     def visit(t, depth=0):
+        if t in mapped:
+            return mapped[t]
         require(t and depth<100, "MOD 引用空骨骼或层次过深")
-        n,parent,trs,_ = lib.node(t)
-        if n not in by_name:
-            require(graft, "该 KK 版本缺少骨骼 "+n)
-            p = visit(parent, depth+1)
-            by_name[n] = len(names)
-            names.append(n)
-            rig["parents"].append(p)
-            rig["local"].append(trs)
-            layout = rig["full"]
-            if n.startswith("Sp_Hi_MSkirt0_") and n in layout["names"]:
-                n = n.replace("Sp_Hi_", "Sp_Slot_", 1)
-            layout["names"].append(n)
-            layout["ids"].append(len(names)-1)
-            layout["parents"].append(layout["names"].index("Hip") if n=="sp_skirt" else layout["ids"].index(p))
-            return len(names)-1
-        return by_name[n]
+        original,parent,trs,_ = lib.node(t)
+        if original in by_name and by_name[original]<fixed:
+            return by_name[original]
+        require(graft,"该 KK 版本缺少骨骼 "+original)
+        p=visit(parent,depth+1)
+        rest=(original,p,tuple(trs))
+        if rest in variants:
+            mapped[t]=variants[rest]
+            return mapped[t]
+        layout=rig["full"]
+        require(len(layout["names"])<4096,"衣物骨骼总数超过上限")
+        index=len(names)
+        tail=""
+        if original in by_name:
+            tail="_KKVariant"+str(index)
+            aliases[original+tail]=original
+        name=original+tail
+        export=original
+        if original.startswith("Sp_Hi_MSkirt0_") and original in rig["standard"]["names"]:
+            export=original.replace("Sp_Hi_","Sp_Slot_",1)
+        require(name not in by_name and export+tail not in layout["names"],"衣物骨骼重名 "+original)
+        by_name[name]=index
+        names.append(name)
+        rig["parents"].append(p)
+        rig["local"].append(trs)
+        layout["names"].append(export+tail)
+        layout["ids"].append(index)
+        layout["parents"].append(layout["names"].index("Hip") if original=="sp_skirt" else layout["ids"].index(p))
+        variants[rest]=mapped[t]=index
+        return index
+
     return [visit(t) for t in bones]

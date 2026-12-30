@@ -39,6 +39,37 @@ def rules(xml, owner):
     return result
 
 
+def recover_accessories(info, index, stock):
+    """Some MoreAccessories saves tag only one slot of a repeated prop.
+
+    Keep the other slot's own transform, colour and overrides. Only a matching
+    live slot in the same coordinate can supply its missing source. A stock
+    ID, a different outfit or two conflicting GUIDs are not such evidence.
+    """
+    parts = info["_parts"]["accessories"][index]
+    refs = info["references"]
+    prefix = f"outfit{index}.accessory"
+    sources = {}
+    missing = []
+    for slot, part in enumerate(parts):
+        pair = part["type"],part["id"]
+        field = f"{prefix}{slot}.ChaFileAccessory.PartsInfo.id"
+        ref = refs.get(field)
+        if ref and (ref["category"],ref["id"]) == pair:
+            sources.setdefault(pair, {})[ref["guid"],ref["version"]] = ref
+        elif (not ref and pair[0] not in (-1,120) and type(pair[1]) is int
+              and 0 < pair[1] < 99_999_999 and f"{pair[0]}/{pair[1]}" not in stock):
+            missing.append((field,pair))
+    for field,pair in missing:
+        known = sources.get(pair,{})
+        if len(known)==1:
+            source = next(iter(known.values()))
+            refs[field] = dict(source,field=field,borrowed_from=source["field"])
+        else:
+            # A reference on another coordinate must not suppress this lookup.
+            yield pair
+
+
 def unqualified(info, clothes, stock):
     """Find non-transient numbers absent from both the KK and card catalogues."""
     tagged = {(r["category"],r["id"]) for r in info["references"].values()}
@@ -64,15 +95,15 @@ def unqualified(info, clothes, stock):
         add(408,pupil.get("id"))
         add(409,pupil.get("gradMaskId"))
     for i,coord in enumerate(info["coordinates"]):
+        if "loaded" in info and i not in info["loaded"]:
+            continue
         for j,number in enumerate(coord["ids"]):
             add(105+min(j,7), number)
         if coord["ids"][0] in (1,2):
             start = 200 if coord["ids"][0]==1 else 210
             for j,number in enumerate(coord["split"]):
                 add(start+j,number)
-        for part in raw["accessories"][i]:
-            if part["type"] not in (-1,120):
-                add(part["type"],part["id"])
+        slots.update(recover_accessories(info,i,stock))
         for part in unpack(clothes[i])["parts"]:
             if part["id"]:
                 for dye in part.get("colorInfo",()):

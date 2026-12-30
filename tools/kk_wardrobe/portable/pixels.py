@@ -15,7 +15,8 @@ def png(width, height, data, channels, *, bottom_up=True, palette=None):
     rows = range(height-1,-1,-1) if bottom_up else range(height)
     raw = memoryview(data)
     buf = bytearray()
-    encoder = zlib.compressobj(6)
+    # Keep exact scanlines. Large maps are quicker to encode with a short search.
+    encoder = zlib.compressobj(1 if len(raw) >= 128*1024 else 6)
     for y in rows:
         buf.extend(encoder.compress(b"\0"+raw[y*stride:(y+1)*stride]))
     buf.extend(encoder.flush())

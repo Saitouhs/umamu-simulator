@@ -1,10 +1,10 @@
 """Read only the prefab/list members selected by this card. Never unpack a mod to disk."""
 from collections import OrderedDict
-import hashlib
 import mmap
 from zipfile import ZipFile, BadZipFile
 
 from .assets import Archive, TextureNotFound
+from .checksums import file_digest
 from .card import Invalid, digest, reference, require
 from .catalog import local_asset, signature
 from .identities import _rows, member, relative, thumbnail_alias
@@ -163,7 +163,7 @@ class Resources:
             require(signature(local_asset(self.root,name))==st,"转换期间原版资源发生变化 "+name)
         for guid,path in self.files.items():
             with path.open("rb") as f:
-                require(hashlib.file_digest(f,"sha256").hexdigest()==self.info["mods"][guid]["sha256"],
+                require(file_digest(f)==self.info["mods"][guid]["sha256"],
                         "转换期间 MOD 发生变化 "+guid)
         self.info["members"]=self.provenance
         self.info["stock_inputs"]=self.used

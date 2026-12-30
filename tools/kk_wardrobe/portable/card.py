@@ -1,5 +1,4 @@
 """Read the original KK blocks without normalizing MessagePack container widths."""
-import hashlib
 import math
 import re
 import struct
@@ -7,6 +6,8 @@ import zlib
 import xml.etree.ElementTree as ET
 
 import msgpack
+
+from .checksums import digest
 
 
 class Invalid(ValueError):
@@ -16,10 +17,6 @@ class Invalid(ValueError):
 def require(value, why):
     if not value:
         raise Invalid(why)
-
-
-def digest(data):
-    return hashlib.sha256(data).hexdigest()
 
 
 def unpack(data):

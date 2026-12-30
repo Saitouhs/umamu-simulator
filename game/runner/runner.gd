@@ -204,6 +204,8 @@ func _equip_kk(actor: RefCounted, draft: Dictionary) -> bool:
 		return false
 	if actor == _kk_actor and _character_model != null:
 		return _character_model.get_meta(&"kk_slots").commit(draft)
+	if _kk_actor and actor.extends_outfits(_kk_actor):
+		return _finish_outfit(actor,draft,_kk_actor)
 	return _install_card(actor,draft,KK_CHARACTER,"")
 
 
@@ -221,6 +223,19 @@ func _install_card(actor: RefCounted, draft: Dictionary, path: String, key: Stri
 	_kk_original = original_path if path==KK_CHARACTER else path
 	kk_binding = key
 	return true
+
+
+func _finish_outfit(actor: RefCounted, draft: Dictionary, previous: RefCounted) -> bool:
+	if _kk_actor!=previous or competition or computer_controlled or movement_locked or not _character_model:
+		return false
+	if previous.slots.data.body.sha256==actor.slots.data.body.sha256:
+		var fitting: RefCounted = _character_model.get_meta(&"kk_slots")
+		if not fitting.adopt(actor.slots,draft):
+			return false
+		actor.slots.current = draft.duplicate(true)
+		_kk_actor = actor
+		return true
+	return _install_card(actor,draft,active_character_path,kk_binding)
 
 
 func _wardrobe_key(event: InputEventKey) -> bool:
@@ -241,7 +256,14 @@ func _wardrobe_key(event: InputEventKey) -> bool:
 	match event.physical_keycode:
 		KEY_J, KEY_0:
 			var step := 0 if event.physical_keycode == KEY_0 else (-1 if event.shift_pressed else 1)
-			_character_model.get_meta(&"kk_slots").cycle(step)
+			var fitting: RefCounted = _character_model.get_meta(&"kk_slots")
+			var target := 0 if step==0 else wrapi(int(fitting.state.preset)+step,0,_kk_actor.slots.data.presets.size())
+			if _kk_actor.slots.pending_coordinate(target)>=0:
+				mouse_motion = Vector2.ZERO
+				var room := load("res://game/wardrobe/room.gd") as GDScript
+				room.show_over(self,_kk_actor,_finish_outfit.bind(_kk_actor),{"quick_preset":target})
+			else:
+				fitting.cycle(step)
 		KEY_F5:
 			_kk_actor.reload_head(_character_model)
 		_:

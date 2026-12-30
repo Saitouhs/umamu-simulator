@@ -127,6 +127,18 @@ func apply(next: Dictionary) -> bool:
 	return true
 
 
+func adopt(updated: Library, draft: Dictionary) -> bool:
+	if updated.data.body.sha256!=library.data.body.sha256:
+		return false
+	var previous := library
+	updated.reuse_loaded(previous)
+	library = updated
+	if not apply(draft):
+		library = previous
+		return false
+	return true
+
+
 func commit(next: Dictionary) -> bool:
 	if not apply(next):
 		return false

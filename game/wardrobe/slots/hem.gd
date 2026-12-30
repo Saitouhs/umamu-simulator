@@ -23,7 +23,7 @@ func bind(rig: Skeleton3D) -> void:
 			_drapes.append(i)
 		if not joint.begins_with("Sp_Slot_MSkirt0_"):
 			continue
-		var source := rig.find_bone(joint.replace("Sp_Slot_", "Sp_Hi_"))
+		var source := rig.find_bone(joint.get_slice("_KKVariant",0).replace("Sp_Slot_", "Sp_Hi_"))
 		if source < 0:
 			continue
 		_sources.append(source)

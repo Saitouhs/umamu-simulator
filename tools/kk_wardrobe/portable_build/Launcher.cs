@@ -343,7 +343,7 @@ namespace KKPortable
                 Busy(true);bar.Value=1;
                 status.ForeColor=gray;
                 status.Text="正在检查这套 KK 的原版库…";
-                var start=new ProcessStartInfo(Python,"-I -B -X utf8 -m portable --kk-root "+Q(m)+(indexOnly?" --index-only":" --card "+Q(p))+
+                var start=new ProcessStartInfo(Python,"-I -B -X utf8 -m portable --kk-root "+Q(m)+(indexOnly?" --index-only":" --current --card "+Q(p))+
                     " --data "+Q(Data)+" --ticket "+ticket) {
                     UseShellExecute=false,WorkingDirectory=home,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden
                 };
@@ -392,7 +392,7 @@ namespace KKPortable
                         status.ForeColor=teal;
                         status.Text=Str(data,"message")+"   ·   "+Str(data,"seconds")+" 秒    /    "+library+"\r\n"+
                             Str(data,"mods")+" 个 MOD    /    "+Str(data,"items")+" 件衣物    /    "+
-                            Str(data,"coordinates")+" 套原卡搭配";
+                            "已备好 "+Str(data,"ready_coordinates")+" / "+Str(data,"coordinates")+" 套原卡搭配";
                         if (data.ContainsKey("notice")) Details(Str(data,"notice"));
                         output.Enabled=true;preview.Enabled=viewer;
                         help.SetToolTip(status,"资源已保存到 "+ result);

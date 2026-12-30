@@ -1,6 +1,5 @@
 """Resolve Sideloader IDs and body selectors against this installation, never a release list."""
 import csv
-import hashlib
 import io
 import os
 from pathlib import PurePosixPath
@@ -9,7 +8,9 @@ import xml.etree.ElementTree as ET
 from zipfile import ZipFile, BadZipFile
 
 from .card import Invalid, require
-from .sources import _candidates, actual, manifest, member, MissingMods
+from .checksums import file_digest
+from .sources import actual, manifest, member, MissingMods
+from .mod_index import candidates
 from .catalog import signature
 from .remap import apply as remap, rules
 
@@ -119,7 +120,7 @@ def _candidate(path,meta,required,dependencies=None):
                             value.casefold().endswith(".unity3d") and not thumbnail_alias(field,value)):
                         dependencies.add(relative(value))
     with path.open("rb") as f:
-        sha = hashlib.file_digest(f,"sha256").hexdigest()
+        sha = file_digest(f)
     require(signature(path)==meta["stat"],"读取期间 MOD 文件发生变化 "+guid)
     return dict(label=meta["label"],version=version,bytes=meta["stat"][0],sha256=sha)
 
@@ -155,6 +156,62 @@ def _shared_bundles(deps,abdata,by_guid,selected,paths):
     return {guid:sorted(names) for guid,names in needed.items()}
 
 
+def _header(job):
+    path,stat=job
+    try:
+        return _scan(path,stat)
+    except (Invalid,BadZipFile,UnicodeError,ET.ParseError,NotImplementedError):
+        # Unsupported manifests need not be reopened on every card. Never
+        # cache transient file access errors or files changed mid-read.
+        try:
+            if signature(path)==stat:
+                return dict(stat=stat,excluded=True)
+        except OSError:
+            pass
+    except (OSError,RuntimeError):
+        pass
+    return None
+
+
+def _headers(root,hints,report):
+    files,paths,changes = {},{},[]
+    for i,(path,stat) in enumerate(candidates(root)):
+        if i and i%800==0:
+            report(17,f"正在核对本机 MOD 文件 · 已检查 {i} 个")
+        if not 0<stat[0]<=2<<30:
+            continue
+        key=path.relative_to(root).as_posix()
+        paths[key]=path
+        meta=hints.get(key)
+        if isinstance(meta,dict) and meta.get("stat")==stat:
+            if meta.get("excluded") is True:
+                files[key]=meta
+                continue
+            if {"guid","version","bodies","label","bundles","moves"}<=meta.keys():
+                # The optional reverse lookup can add 'ids' to this record.
+                files[key]=meta if "ids" in meta else meta.copy()
+                continue
+        changes.append((key,(path,stat)))
+
+    def collect(worker):
+        for start in range(0,len(changes),256):
+            batch=changes[start:start+256]
+            if len(changes)>=256:
+                report(17,f"正在读取新增或变动的 MOD 清单 · {start} / {len(changes)}")
+            for (key,_),meta in zip(batch,worker(_header,(job for _,job in batch)),strict=True):
+                if meta is not None:
+                    files[key]=meta
+    if len(changes)>=64:
+        # Bound both the outstanding work and the number of open archives.
+        # Consume results in directory order so a tie cannot switch providers.
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            collect(pool.map)
+    else:
+        collect(map)
+    return files,paths,len(changes)
+
+
 def resolve(root,info,hints,report,*,abdata=None,untagged=()):
     """Index manifest headers once per root, re-hash all used zipmods every run."""
     refs = info["references"]
@@ -163,26 +220,15 @@ def resolve(root,info,hints,report,*,abdata=None,untagged=()):
     if not refs and stock and not untagged:
         refs["body"]=dict(guid="stock",field="BodyGUID",id=body,category=-1)
         return {},{},None,0
-    files,by_guid,owners = {},{},[]
-    loaded = 0
-    for i,path in enumerate(_candidates(root)):
-        if i and i%800==0:
-            report(17,f"正在索引本机 zipmod 清单 · 已检查 {i} 个")
-        key = path.relative_to(root).as_posix()
-        try:
-            stat = signature(path)
-            if not 0<stat[0]<=2<<30:
-                continue
-            meta = hints.get(key,{})
-            if not isinstance(meta,dict) or meta.get("stat")!=stat or not {"guid","version","bodies","label","bundles","moves"}<=meta.keys():
-                loaded+=1
-                meta = _scan(path,stat)
-            files[key]=meta
-            by_guid.setdefault(meta["guid"],[]).append((path,meta))
-            if not stock and body in meta["bodies"]:
-                owners.append(meta)
-        except (OSError,Invalid,BadZipFile,UnicodeError,ET.ParseError,RuntimeError,NotImplementedError):
+    files,entries,loaded = _headers(root,hints,report)
+    by_guid,owners = {},[]
+    for key,path in entries.items():
+        meta=files.get(key)
+        if not meta or meta.get("excluded"):
             continue
+        by_guid.setdefault(meta["guid"],[]).append((path,meta))
+        if not stock and body in meta["bodies"]:
+            owners.append(meta)
     # Most KK cards never need a reverse lookup. Index list IDs only for
     # unqualified legacy fields and packs with an actual incoming migration.
     catalogs = {}

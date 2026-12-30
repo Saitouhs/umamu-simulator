@@ -27,7 +27,7 @@ MODULES = """__future__ _colorize _collections_abc _compat_pickle _compression _
     _sitebuiltins _strptime _threading_local _weakrefset abc argparse ast base64 bisect bz2 calendar codecs
     contextlib contextvars copy copyreg csv dataclasses datetime _pydatetime difflib dis enum fnmatch functools genericpath
     getpass gettext glob gzip hashlib heapq hmac inspect io keyword linecache locale lzma ntpath numbers opcode
-    operator os pickle pickletools platform posixpath pprint random reprlib secrets shutil signal stat string
+    operator os pickle pickletools platform posixpath pprint queue random reprlib secrets shutil signal stat string
     stringprep struct subprocess tempfile textwrap threading token tokenize traceback types typing warnings
     weakref zipimport _py_warnings _pyrepl""".split()
 TREES = ("collections","encodings","importlib","json","pathlib","re","sysconfig","xml/etree","xml/parsers","zipfile")
@@ -61,7 +61,10 @@ def python_bundle(dest):
     copy(PY/"DLLs/_ctypes.pyd",runtime/"_ctypes.pyd")
     copy(PY/"DLLs/libffi-8.dll",runtime/"libffi-8.dll")
     stdlib = PY/"Lib"
-    sources = [stdlib/(n+".py") for n in MODULES] + [stdlib/"xml/__init__.py"]
+    sources = [stdlib/(n+".py") for n in MODULES] + [stdlib/"xml/__init__.py",
+        stdlib/"logging/__init__.py",stdlib/"concurrent/__init__.py",
+        stdlib/"concurrent/futures/__init__.py",stdlib/"concurrent/futures/_base.py",
+        stdlib/"concurrent/futures/thread.py"]
     sources.extend(stdlib/"ctypes"/name for name in ("__init__.py","_endian.py"))
     for name in TREES:
         sources.extend((stdlib/name).rglob("*.py"))
@@ -81,8 +84,8 @@ def python_bundle(dest):
             raise RuntimeError("Missing notice for "+name)
         for i,file in enumerate(notices):
             copy(Path(dist.locate_file(file)),dest/"Licenses"/f"{name}-{i+1}.txt")
-    for name in ("anatomy","attire","materials","resources","__init__","__main__","assets","cache","card","catalog","convert","fit","glb",
-                 "extensions","identities","layout","library","paint","pixels","png_image","prefab","remap","rig","schema","shape","sources"):
+    for name in ("anatomy","attire","materials","resources","__init__","__main__","assets","cache","card","catalog","checksums","convert","fit","glb",
+                 "demand","extensions","eye_depth","identities","mod_index","layout","library","paint","pixels","png_image","prefab","remap","rig","schema","shape","sources"):
         copy(TOOLS/"portable"/(name+".py"),runtime/"Lib/portable"/(name+".py"))
     (runtime/"Lib/portable"/"__init__.py").read_text("utf8")
     (dest/"Licenses"/"versions.txt").write_text("CPython "+sys.version.split()[0]+"\n"+

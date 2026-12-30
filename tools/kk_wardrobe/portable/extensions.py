@@ -98,19 +98,23 @@ def modify(trs,mod):
     return out
 
 
-def adjust(info,nodes,changes,location=1):
+def adjust(info,nodes,changes,location=1,aliases=None):
     """Apply only exact bone names, with separate namespaces for accessories."""
     parts = info["_parts"]
     mods = parts.get("bones",{})
     used = parts.setdefault("applied_bones",set())
+    # A fresh garment variant inherits the source channel, while head
+    # adjustments already baked before the body pass cannot be applied twice.
+    consumed = used.copy() if aliases else used
     for name,base in nodes:
-        region = location if name in mods.get(location,{}) else 0
-        key = (region,name)
-        if (key in used and location==1) or name not in mods.get(region,{}):
+        source = aliases.get(name,name) if aliases else name
+        region = location if source in mods.get(location,{}) else 0
+        key = (region,source)
+        if (key in consumed and location==1) or source not in mods.get(region,{}):
             continue
         if region==0 and location!=1:
             continue
-        changes[name] = modify(changes.get(name,base),mods[region][name])
+        changes[name] = modify(changes.get(name,base),mods[region][source])
         used.add(key)
     return changes
 

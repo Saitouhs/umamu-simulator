@@ -72,6 +72,13 @@ func rotate_model(distance: float) -> void:
 	_frame()
 
 
+func match_view(previous: SubViewport) -> void:
+	_yaw = previous._yaw
+	span = previous.span
+	center = previous.center
+	_frame()
+
+
 func motion(index: int) -> void:
 	_mode = clampi(index, 0, 2)
 

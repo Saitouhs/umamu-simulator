@@ -14,7 +14,7 @@ var _verified := {}
 static func is_portable(card: Dictionary) -> bool:
 	# Godot parses a JSON number as float. Array.has uses strict types.
 	var version: Variant = card.get("portable", 0)
-	return version == 2 or version == 3 or version == 4
+	return version == 2 or version == 3 or version == 4 or version == 5
 
 
 static func _read(path: String) -> Dictionary:
@@ -95,13 +95,37 @@ func load_catalog(root: String) -> bool:
 					return false
 				item.from_card[index] = coordinate
 	for i in data.presets.size():
-		if not valid(preset(i)):
+		var row: Variant = data.presets[i]
+		if not row is Dictionary or not row.get("label") is String or not row.get("deferred",false) is bool:
+			return false
+		if row.get("deferred",false):
+			if i == 0 or data.get("card",{}).get("portable")!=5 or row.get("coordinate")!=i-1:
+				return false
+			if row.has("items") or row.has("extras") or i-1==data.card.get("selected"):
+				return false
+			continue
+		if not row.get("items") is Array or not row.get("extras",[]) is Array or not valid(preset(i)):
 			return false
 	current = preset(0)
 	return true
 
 
+func pending_coordinate(index: int) -> int:
+	if index < 0 or index >= data.presets.size():
+		return -1
+	var row: Dictionary = data.presets[index]
+	if row.get("deferred",false):
+		return index-1
+	if index==0 and row.has("pending_hair") and data.get("card",{}).get("portable")==5:
+		var hair := int(row.pending_hair)
+		if hair>=0 and hair+1<data.presets.size() and data.presets[hair+1].get("deferred",false):
+			return hair
+	return -1
+
+
 func preset(index: int) -> Dictionary:
+	if index<0 or index>=data.presets.size() or data.presets[index].get("deferred",false):
+		return {}
 	var row: Dictionary = data.presets[index]
 	return {"items": row.items.duplicate(), "hidden": int(row.hidden), "shoe": int(row.shoe), "preset": index, "extras": row.get("extras",[]).duplicate(), "hide_hair":row.get("hide_hair",false)}
 
@@ -115,6 +139,9 @@ func choices(slot: int) -> Array[String]:
 
 
 func valid(state: Dictionary) -> bool:
+	var index := int(state.get("preset",-1))
+	if index < -1 or index>=data.presets.size() or (index>=0 and data.presets[index].get("deferred",false)):
+		return false
 	if not state.get("items") is Array or state.items.size() != N or not state.get("shoe") in [7, 8]:
 		return false
 	if not state.get("hidden") is int or state.hidden < 0 or state.hidden >= (1 << N):
@@ -163,6 +190,23 @@ func resolve(state: Dictionary) -> Dictionary:
 	elif visible & 1:
 		hem = str(top.fit)
 	return {"visible":visible,"blocked":blocked,"fit":hem}
+
+
+func reuse_loaded(previous: RefCounted) -> void:
+	# The new receipt has already been validated. Share only unchanged
+	# render resources on the identical skeleton, never selection state.
+	for key: String in previous._assets:
+		var part: Dictionary = data.items.get(key,data.accessories.get(key,{}))
+		if part.get("sha256") == previous._verified.get(str(part.get("file","")),"missing"):
+			_assets[key] = previous._assets[key]
+			_verified[part.file] = part.sha256
+	for item: Dictionary in data.items.values():
+		for field: String in ["body_mask","inner_mask"]:
+			if item.has(field):
+				var mask_info: Dictionary = item[field]
+				if previous._masks.has(mask_info.file) and previous._verified.get(mask_info.file)==mask_info.sha256:
+					_masks[mask_info.file] = previous._masks[mask_info.file]
+					_verified[mask_info.file] = mask_info.sha256
 
 
 func mask(row: Dictionary, key: String) -> Texture2D:

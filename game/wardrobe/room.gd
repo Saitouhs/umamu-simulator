@@ -37,6 +37,14 @@ var _package_path: String
 var _pending_draft: Dictionary
 var _ticket := ""
 var _pid := -1
+var _outfit := -1
+var _coordinate := -1
+var _quick := false
+var _waiting: ColorRect
+var _wait_title: Label
+var _wait_text: Label
+var _wait_bar: ProgressBar
+var _wait_back: Button
 var _poll := 0.
 var _started := 0
 var _previous_mouse: Input.MouseMode
@@ -103,7 +111,7 @@ func _ready() -> void:
 	_folder.text = root
 	_card.text = _option("--kk-card", str(config.get("card","")))
 	_package_path = offline if not offline.is_empty() else str(config.get("package", ""))
-	if not _binding.is_empty():
+	if _binding.has("target"):
 		_source_location = _binding.get("source",{})
 		_folder.text = str(_source_location.get("root",""))
 		if _folder.text.is_empty():
@@ -111,8 +119,17 @@ func _ready() -> void:
 		_card.text = str(_source_location.get("card",""))
 		if not str(_binding.get("package","")).is_empty():
 			_package_path = _binding.package
+	if actor and not actor.source.is_empty():
+		_source_location = actor.source.duplicate(true)
+		_folder.text = str(actor.source.get("root",""))
+		_card.text = str(actor.source.get("card",""))
+		_package_path = actor.folder
 	_build_form()
-	if actor:
+	if actor and _overlay and _binding.has("quick_preset"):
+		_quick = true
+		_form.hide()
+		_request_outfit(int(_binding.quick_preset))
+	elif actor:
 		_present(actor)
 	elif not _binding.is_empty() or "--kk-select" in OS.get_cmdline_user_args():
 		_thumbnail()
@@ -130,7 +147,7 @@ func _build_form() -> void:
 	var sheet := UI.card(_form, UI.WHITE, 25, false, 17)
 	sheet.custom_minimum_size.x = 798
 	var title := UI.row(sheet, 10)
-	var heading := "选择 KK 角色卡" if _binding.is_empty() else "分配给  ·  "+str(_binding.target)
+	var heading := "分配给  ·  "+str(_binding.target) if _binding.has("target") else "选择 KK 角色卡"
 	var title_label := UI.text(title, heading, 24, UI.INK, true)
 	title_label.clip_text = true
 	title_label.custom_minimum_size.x = 410
@@ -298,6 +315,123 @@ static func thumbnail(path: String, expected_sha := "") -> Texture2D:
 	return null
 
 
+func _show_outfit_progress(coordinate: int) -> void:
+	if panel:
+		panel.process_mode = Node.PROCESS_MODE_DISABLED
+		panel.release_focus()
+	var focus := get_viewport().gui_get_focus_owner()
+	if focus:
+		focus.release_focus()
+	_waiting = ColorRect.new()
+	_waiting.color = UI.Base.SCRIM
+	add_child(_waiting)
+	_waiting.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	var center := CenterContainer.new()
+	_waiting.add_child(center)
+	center.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	var sheet := UI.card(center,UI.WHITE,22,false,14)
+	sheet.custom_minimum_size.x = 490
+	var title := str(actor.slots.data.presets[coordinate+1].label)
+	_wait_title = UI.text(sheet,"正在准备  ·  " + title,21,UI.INK)
+	_wait_text = UI.text(sheet,"正在检查本机资源，原搭配会保留到转换完成。",16,UI.GREY)
+	_wait_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_wait_text.custom_minimum_size = Vector2(490,48)
+	_wait_text.max_lines_visible = 12
+	_wait_text.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_wait_bar = ProgressBar.new()
+	_wait_bar.show_percentage = false
+	_wait_bar.custom_minimum_size.y = 10
+	sheet.add_child(_wait_bar)
+	_wait_back = UI.button(sheet,"返回并保留原搭配",_dismiss_outfit,UI.Tone.SOFT)
+	_wait_back.tooltip_text = "已开始的本机转换会在后台完成。"
+
+
+func _clear_wait() -> void:
+	_outfit = -1
+	_coordinate = -1
+	if _waiting:
+		_waiting.hide()
+		_waiting.queue_free()
+		_waiting = null
+	if panel:
+		panel.process_mode = Node.PROCESS_MODE_INHERIT
+
+
+func _dismiss_outfit() -> void:
+	# Stop listening to the ticket. The worker publishes only a complete
+	# package under a new ID and cannot update a live actor by itself.
+	_pid = -1
+	_busy(false)
+	_clear_wait()
+	if _quick:
+		_close()
+	elif panel:
+		panel._refresh()
+		panel._preset.grab_focus()
+
+
+func _request_outfit(index: int) -> void:
+	if _pid>0 or _waiting or not actor:
+		return
+	var needed := actor.slots.pending_coordinate(index)
+	if needed<0:
+		return
+	_outfit = index
+	_coordinate = needed
+	_show_outfit_progress(needed)
+	var saved := actor.source
+	if not saved.is_empty():
+		_folder.text = str(saved.get("root",""))
+		_card.text = str(saved.get("card",""))
+	if not _file_path().is_absolute_path() or _file_path().begins_with("//") or not FileAccess.file_exists(_file_path()):
+		_error("此搭配还没有转换。请通过「更换卡片」选择原来的 KK 目录和角色卡。")
+		return
+	if actor.folder.get_base_dir().simplify_path().nocasecmp_to(_cache_dir.path_join("Packages").simplify_path())!=0:
+		_error("请通过「更换卡片」使用当前转换器重新读取原卡。已转换的搭配仍可离线使用。")
+		return
+	_import()
+
+
+func _upgrade(next: Actor) -> bool:
+	if not next.extends_outfits(actor) or next.slots.pending_coordinate(_coordinate+1)>=0:
+		_error("缓存中的原卡或部件未能对应，保留原搭配。")
+		return false
+	var draft := next.slots.preset(_outfit)
+	if not next.slots.valid(draft):
+		_error("新搭配未通过校验，保留原搭配。")
+		return false
+	next.source = actor.source.duplicate(true)
+	if _quick:
+		if not apply_to_runner.call(next,draft):
+			_error("角色状态已改变，原搭配保持不变。")
+			return false
+		actor = next
+		return true
+	var initial := actor.slots.current.duplicate(true)
+	if not next.slots.valid(initial):
+		_error("新衣柜无法还原当前搭配，已保留原衣柜。")
+		return false
+	next.slots.current = initial
+	if actor.slots.data.body.sha256==next.slots.data.body.sha256:
+		if not panel.adopt(next,draft):
+			_error("新部件绑定失败，保留原搭配。")
+			return false
+		actor = next
+	else:
+		# A new outfit introduced joints. Build the candidate preview off
+		# the old rig and publish it only after its named skins bind.
+		var before := panel
+		next.slots.current = draft
+		if not _present(next):
+			return false
+		next.slots.current = initial
+		panel._view.match_view(before._view)
+		panel._pose(before._view._mode)
+		before.hide()
+		before.queue_free()
+	return true
+
+
 func _busy(value: bool) -> void:
 	var lock_card := value and (not _indexing or _queue_card)
 	_start.disabled = lock_card
@@ -323,6 +457,13 @@ func _error(message: String) -> void:
 	_details.scroll_vertical = 0
 	_progress.value = 0
 	_busy(false)
+	if _waiting:
+		_wait_title.text = "暂时无法换上这套服装"
+		_wait_text.text = message
+		_wait_text.tooltip_text = message
+		_wait_bar.hide()
+		_wait_back.tooltip_text = ""
+		_wait_back.grab_focus()
 
 
 func _import(index_only := false) -> void:
@@ -333,8 +474,9 @@ func _import(index_only := false) -> void:
 		return
 	_details.hide()
 	_status.show()
-	_thumbnail()
-	if not index_only and not _image.texture:
+	if _outfit < 0:
+		_thumbnail()
+	if _outfit < 0 and not index_only and not _image.texture:
 		_error("请选择本机的 KK 角色卡 PNG 原文件。")
 		return
 	if not _path().is_absolute_path() or _path().begins_with("//") or not DirAccess.dir_exists_absolute(_path()):
@@ -348,13 +490,15 @@ func _import(index_only := false) -> void:
 	if _indexing:
 		flags.append("--index-only")
 	else:
-		flags.append_array(PackedStringArray(["--card",_file_path()]))
+		flags.append_array(PackedStringArray(["--current","--card",_file_path()]))
+		if _outfit>=0:
+			flags.append_array(PackedStringArray(["--extend",actor.folder.get_file(),"--coordinate",str(_coordinate)]))
 	if not _has_tool():
 		_tool_button.show()
 		_error("请定位便携转换器目录，或打开上次生成的缓存。")
 		return
 	for flag in ["--rebuild", "--reindex"]:
-		if flag in OS.get_cmdline_user_args():
+		if _outfit < 0 and flag in OS.get_cmdline_user_args():
 			flags.append(flag)
 	_started = Time.get_ticks_msec()
 	_exit_seen = -1
@@ -379,6 +523,9 @@ func _process(delta: float) -> void:
 	if status.get("ticket") == _ticket:
 		_progress.value = float(status.get("percent", 0))
 		_status.text = "%s  ·  %.1f 秒" % [status.get("message", ""), (Time.get_ticks_msec() - _started) * .001]
+		if _waiting:
+			_wait_bar.value = _progress.value
+			_wait_text.text = _status.text
 		if status.get("state") == "error":
 			_error(status.message)
 			return
@@ -411,7 +558,11 @@ func _open_package(path: String, status: Dictionary = {}) -> void:
 	if not next.open_package(path, status):
 		_error("缓存未通过校验，原搭配未更改。请重新读取角色卡。")
 		return
-	if not _present(next):
+	if _outfit>=0:
+		if not _upgrade(next):
+			return
+		_clear_wait()
+	elif not _present(next):
 		return
 	_package_path = path
 	var original := _file_path()
@@ -422,6 +573,7 @@ func _open_package(path: String, status: Dictionary = {}) -> void:
 				or FileAccess.get_sha256(original)!=str(next.slots.data.card.get("sha256","")):
 			original = ""
 	_source_location = {"root":_path(),"card":original}
+	next.source = _source_location.duplicate(true)
 	if not _overlay:
 		get_window().title = str(next.slots.data.card.get("label",next.slots.data.actor)) + "  ·  KK 试衣间"
 	_busy(false)
@@ -430,6 +582,8 @@ func _open_package(path: String, status: Dictionary = {}) -> void:
 		if file:
 			file.store_string(JSON.stringify({"root":_path(), "tool":_tool_home, "card":_file_path(), "package":path}))
 			file.close()
+	if _quick:
+		_close()
 	print("KK_WARDROBE_READY cache=", status.get("cache", "offline"), " count=", actor.slots.data.items.size(), " actor=", actor.slots.data.actor, " pid=", OS.get_process_id())
 
 
@@ -442,6 +596,7 @@ func _present(next: Actor) -> bool:
 	preview.accepted.connect(_accept)
 	preview.cancelled.connect(_close)
 	preview.choose_source.connect(_source)
+	preview.outfit_requested.connect(_request_outfit)
 	add_child(preview)
 	if not preview._fit:
 		preview.queue_free()
@@ -485,6 +640,10 @@ func _back_from_form() -> void:
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
+	if _waiting and event.is_action_pressed("ui_cancel"):
+		get_viewport().set_input_as_handled()
+		_dismiss_outfit()
+		return
 	if _form.visible and event.is_action_pressed("ui_cancel"):
 		get_viewport().set_input_as_handled()
 		_back_from_form()

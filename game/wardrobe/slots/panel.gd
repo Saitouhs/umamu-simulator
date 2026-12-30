@@ -4,6 +4,7 @@ extends ColorRect
 signal accepted(draft: Dictionary)
 signal cancelled
 signal choose_source
+signal outfit_requested(index: int)
 
 const Actor := preload("res://game/wardrobe/actor.gd")
 const UI := preload("res://game/wardrobe/widgets.gd")
@@ -25,6 +26,7 @@ var _toggles: Array[Button] = []
 var _shoes: Array[Button] = []
 var _poses: Array[Button] = []
 var _note: Label
+var _counts: Label
 var binding_label := ""
 var _apply: Button
 var _cancel: Button
@@ -50,15 +52,8 @@ func _ready() -> void:
 	heading.custom_minimum_size.x = 324
 	heading.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	heading.tooltip_text = heading.text
-	var card: Dictionary = _lib.data.card
-	var origin := "原版" if card.get("head_guid") == "stock" else str(card.head_version).strip_edges()
-	if origin.is_empty():
-		origin = "MOD 未标注版本"
-	var detail := UI.text(title, "身高值 %d   ·   头部 %s   ·   衣柜 %d 件" % [
-			roundi(float(card.sliders[0]) * 100.), origin.left(10), _lib.data.items.size()], 15, UI.GREY, true)
-	detail.tooltip_text = str(card.get("head_guid","")) + "  " + origin
-	if card.get("mods") != null:
-		detail.text += "   ·   %d 个 MOD" % int(card.mods)
+	_counts = UI.text(title,_summary(),15,UI.GREY,true)
+	_counts.tooltip_text = str(_lib.data.card.get("head_guid","")) + "  " + str(_lib.data.card.get("head_version",""))
 	UI.stretch(title)
 	_source_button = UI.button(title,"资源来源",_toggle_sources,UI.Tone.BLUE)
 	_source_button.tooltip_text = "查看此转换包使用的 MOD、版本及转入 Godot 时的处理记录"
@@ -117,14 +112,60 @@ func _preview(parent: Control) -> void:
 		_poses.append(button)
 
 
+func _title(index: int) -> String:
+	var title := str(_lib.data.presets[index].label)
+	return title + "  ·  按需" if _lib.pending_coordinate(index)>=0 else title
+
+
+func _fill_slot(slot: int, pick: OptionButton) -> void:
+	pick.clear()
+	for key: String in _lib.choices(slot):
+		var item: Dictionary = _lib.data.items[key]
+		pick.add_item(("MOD  ·  " if item.source.guid != "stock" else "") + str(item.label))
+		var i := pick.item_count-1
+		pick.set_item_metadata(i,key)
+		pick.get_popup().set_item_tooltip(i,_source(key))
+
+
+func adopt(next: Actor, draft: Dictionary) -> bool:
+	# Keep the live view, pose, body and named Skin when no joints were added.
+	if not _fit.adopt(next.slots,draft):
+		return false
+	actor = next
+	_lib = next.slots
+	for i in _lib.data.presets.size():
+		_preset.set_item_text(i,_title(i))
+	for slot in Library.N:
+		_fill_slot(slot,_picks[slot])
+	_counts.text = _summary()
+	_recall.disabled = _lib.saved_look().is_empty()
+	if _report:
+		_report.clear()
+		_write_sources()
+	_refresh()
+	return true
+
+
+func _summary() -> String:
+	var card: Dictionary = _lib.data.card
+	var origin := "原版" if card.get("head_guid") == "stock" else str(card.head_version).strip_edges()
+	if origin.is_empty():
+		origin = "MOD 未标注版本"
+	var text := "身高值 %d   ·   头部 %s   ·   衣柜 %d 件" % [
+			roundi(float(card.sliders[0]) * 100.), origin.left(10), _lib.data.items.size()]
+	if card.get("mods") != null:
+		text += "   ·   %d 个 MOD" % int(card.mods)
+	return text
+
+
 func _controls(parent: Control) -> void:
 	var form := UI.card(parent,UI.WHITE,11,true,5)
 	_outfits = form.get_parent()
 	var row := UI.row(form,8)
 	_name(row,"预设")
 	var titles: Array[String] = []
-	for preset: Dictionary in _lib.data.presets:
-		titles.append(preset.label)
+	for i in _lib.data.presets.size():
+		titles.append(_title(i))
 	titles.append("自选搭配")
 	_preset = UI.pick(row,titles,0,_choose_preset)
 	_preset.set_item_disabled(titles.size()-1,true)
@@ -133,17 +174,10 @@ func _controls(parent: Control) -> void:
 	for slot in Library.N:
 		var line := UI.row(form,8)
 		_name(line,_lib.data.slots[slot])
-		var keys := _lib.choices(slot)
-		var names: Array[String] = []
-		for k: String in keys:
-			var item: Dictionary = _lib.data.items[k]
-			names.append(("MOD  ·  " if item.source.guid != "stock" else "") + str(item.label))
-		var pick := UI.pick(line,names,0,_choose_item.bind(slot))
+		var pick := UI.pick(line,[""],0,_choose_item.bind(slot))
 		pick.custom_minimum_size.y = 38
 		pick.add_theme_font_size_override("font_size",16)
-		for i in keys.size():
-			pick.set_item_metadata(i,keys[i])
-			pick.get_popup().set_item_tooltip(i,_source(keys[i]))
+		_fill_slot(slot,pick)
 		_picks.append(pick)
 		if slot >= 7:
 			var shoe := UI.button(line,"切换",_shoe.bind(slot),UI.Tone.LIGHT)
@@ -289,7 +323,11 @@ func _change(draft: Dictionary) -> void:
 
 func _choose_preset(index: int) -> void:
 	if index >= 0 and index < _lib.data.presets.size():
-		_change(_lib.preset(index))
+		if _lib.pending_coordinate(index) >= 0:
+			_refresh()
+			outfit_requested.emit(index)
+		else:
+			_change(_lib.preset(index))
 
 
 func _choose_item(index: int, slot: int) -> void:

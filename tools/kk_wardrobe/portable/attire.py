@@ -4,7 +4,7 @@ import struct
 
 from .anatomy import accessory, body_anchors, materials, mesh_part, world_map
 from .rig import IDENTITY, matrix, multiply
-from .card import clean, require, unpack, CLOTH
+from .card import clean, require, unpack, reference, CLOTH
 from .extensions import variant
 from .fit import indices
 from .prefab import Prefab
@@ -107,7 +107,7 @@ def bind_garment(r,lib,root,mesh,bones,label):
         r.info.setdefault("approximations",[]).append(
             f"{label} 的 {filled} 个顶点缺少蒙皮权重，已按相邻三角面插值")
     rig=r.db["rig"]
-    names=rig["kk_names"]
+    names=rig["kk_names"][:rig.get("body_joints")]
     tree=lib.branch(root)
     chains={}
     for i,t in enumerate(bones):
@@ -149,7 +149,16 @@ def bind_garment(r,lib,root,mesh,bones,label):
     return ids
 
 
-def garment(r,palette,row,slot,part,split,coord,key):
+def paired_bottom(info,coord,source):
+    """A coat can have skirt bones while its matching bottom is separate."""
+    native=info["coordinates"][coord]["ids"][1]
+    if not native or source["_guid"]=="stock" or source.get("Coordinate")=="2":
+        return False
+    ref=reference(info,106,native,coordinate=coord,prop=f"outfit{coord}.ChaFileClothes.ClothesBot")
+    return bool(ref and ref.get("migration",ref)["guid"]==source["_guid"])
+
+
+def garment(r,palette,row,slot,part,split,coord,key,*,paired=False):
     options=[7,8] if slot>=7 else [slot]
     meta=dict(slot=slot,native=part["id"],label=row["Name"],fit="",options=options)
     rows=layers(r,row,split,coord)
@@ -196,11 +205,11 @@ def garment(r,palette,row,slot,part,split,coord,key):
                 desc.update(attach=r.db["rig"]["kk_names"].index(tree[t][0]),relative=[m])
             else:
                 desc["bones"]=bind_garment(r,lib,root,mesh,bones,n)
-            # A custom skirt chain is an authored one-piece attachment rather
-            # than an independent bottom. Keep the lower slot for later reuse.
+            # A long coat can use the same movement chain as a one-piece
+            # dress. Respect an explicit separate pair in its own MOD.
             custom=slot==0 and any(lib.node(t)[0].startswith("Sp_Hi_MSkirt0_") for t in bones)
             if custom:
-                meta.update(whole=True,fit="kk-school01")
+                meta.update(whole=not paired,fit="kk-school01")
             if n in names:
                 desc["name"]=n+"_"+str(len(pieces))
             names.add(desc["name"])
@@ -251,7 +260,19 @@ def uniform_hair(entries, native):
     return keep, bool(keep) and (bald or suppress)
 
 
-def plan(r,palette,blocks,anchors,report):
+def _possible_hair(info, i):
+    raw=info["_parts"]
+    for slot,part in enumerate(raw["accessories"][i]):
+        if part["type"] in (-1,120):
+            continue
+        socket=part.get("parentKey") or ""
+        if (part["type"]==121 or socket.startswith(("a_n_hair","a_n_head")) or
+                (i,slot) in raw.get("hair_options",{})):
+            return True
+    return False
+
+
+def plan(r,palette,blocks,anchors,report,previous=None):
     info=r.info
     templates=r.db["garments"]
     stock={v["key"]:v for v in templates.values()}
@@ -260,9 +281,26 @@ def plan(r,palette,blocks,anchors,report):
     extras={}
     hair_sets={}
     variant_keys={}
+    if previous:
+        presets[0]=previous["presets"][0].copy()
+        presets[0].pop("pending_hair",None)
+        for key,row in previous["items"].items():
+            requirements[key]=(dict(meta=row,reused=True),list(row.get("from_card",[])))
+            if row.get("variant"):
+                variant_keys[row["variant"]]=key
+        extras=dict.fromkeys(previous["accessories"])
+        if "hair_coordinate" in presets[0]:
+            hair_sets[presets[0]["hair_coordinate"]]=(presets[0]["extras"],presets[0]["hide_hair"])
     body_mounts=False
     for coord,raw in zip(info["coordinates"],blocks,strict=True):
         i=coord["index"]
+        if previous and not previous["presets"][i+1].get("deferred"):
+            presets.append(previous["presets"][i+1])
+            continue
+        if "loaded" in info and i not in info["loaded"]:
+            presets.append(dict(label=coord["name"]+"  ·  原卡",coordinate=i,ids=coord["ids"],
+                                block=coord["sha256"],deferred=True))
+            continue
         report(31+i*13//len(blocks),"正在装配 "+coord["name"])
         part_list=clean(unpack(raw))["parts"]
         split=coord["split"]
@@ -297,15 +335,22 @@ def plan(r,palette,blocks,anchors,report):
             else:
                 origins={ref["field"].split(".",1)[-1]:ref["guid"] for ref in info["references"].values()
                          if ref.get("field","").startswith(f"outfit{i}.") and ref["category"] in (cat,200,201,202,210,211,212,430,431)}
-                token=stamp([lookup,sig,source["_guid"],source["ID"],origins,extras_for_slot])
+                paired=j==0 and paired_bottom(info,i,source)
+                identity=[lookup,sig,source["_guid"],source["ID"],origins,extras_for_slot]
+                token=stamp(identity+["paired"] if paired else identity)
                 if token not in variant_keys:
                     key=f"slot-{j}-"+token[:16]
-                    item=garment(r,palette,source,j,part,split,i,key)
-                    if item["meta"]["fit"]=="kk-school01" and "school01" not in requirements:
+                    item=garment(r,palette,source,j,part,split,i,key,paired=paired)
+                    # Reserve the old indoor-school alias for coordinate 0 so
+                    # opening another outfit first cannot steal its bookmark.
+                    if (item["meta"]["fit"]=="kk-school01" and "school01" not in requirements
+                            and ("loaded" not in info or i==0)):
                         key=item["key"]="school01"
                     variant_keys[token]=key
                     item["meta"]["source"]=dict(guid=source["_guid"],category=cat,id=native,coordinate=i)
                     item["meta"]["dye"]=sig
+                    if "loaded" in info:
+                        item["meta"]["variant"]=token
                 else:
                     key=variant_keys[token]
                     item=requirements[key][0]
@@ -322,9 +367,6 @@ def plan(r,palette,blocks,anchors,report):
                 continue
             if r.orphan(part["type"],part["id"],"饰品",coordinate=i,part=slot):
                 continue
-            if not body_mounts:
-                anchors.update(body_anchors(r))
-                body_mounts=True
             row=r.row(part["type"],part["id"],coordinate=i,part=slot)
             hide=row.get("HideHair")=="1" and part["type"]==122
             hide_hair|=hide
@@ -333,6 +375,9 @@ def plan(r,palette,blocks,anchors,report):
                 continue
             token="acc-"+stamp([part,row["_guid"],row["ID"],variant(info,2,i,slot)])[:16]
             if token not in extras:
+                if not body_mounts:
+                    anchors.update(body_anchors(r))
+                    body_mounts=True
                 label,pieces=accessory(r,palette,anchors,part,slot,i)
                 if not pieces:
                     continue
@@ -349,8 +394,15 @@ def plan(r,palette,blocks,anchors,report):
     source=info["selected"]
     if source not in hair_sets and not info["_parts"]["native_hair"] and hair_sets:
         # Some cards only put a wig on the first everyday coordinate.
-        source=next(iter(hair_sets))
+        source=min(hair_sets)
     if source in hair_sets:
         hair,hidden_base=hair_sets[source]
         presets[0].update(extras=hair,hide_hair=hidden_base,hair_coordinate=source)
+    elif not info["_parts"]["native_hair"] and "loaded" in info:
+        # A wig on another outfit should only cost a conversion when the
+        # user actually asks for the fallback school uniform.
+        for i,row in enumerate(presets[1:]):
+            if row.get("deferred") and _possible_hair(info,i):
+                presets[0]["pending_hair"]=i
+                break
     return [(k,*v) for k,v in requirements.items()],presets,extras

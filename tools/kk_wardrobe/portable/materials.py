@@ -23,6 +23,7 @@ class Palette:
         self.face=self.info["_parts"]["face"]
         self.painter=painter
         self.cache={}
+        self.surfaces={}
         self.stock=resources.db["stock"]
 
     def get(self,desc):
@@ -33,6 +34,14 @@ class Palette:
         self.stock.setdefault(sha,raw)
         return dict(name=name,double=double,stock=sha,cutoff=cutoff)
 
+    def _surface(self,w,h,pixels,kind):
+        # Shader outputs can repeat across materials and slots. Key before
+        # applying the colour curve, which modifies the disposable pixels.
+        key=(w,h,kind,digest(pixels))
+        if key not in self.surfaces:
+            self.surfaces[key]=surface(w,h,pixels,kind)
+        return self.surfaces[key]
+
     def render(self,im,kind="mask",**opts):
         w,h=im[:2]
         # Keep high-resolution bodies/faces, cap individual very large wardrobe maps.
@@ -40,7 +49,7 @@ class Palette:
             ratio=2048/max(w,h)
             w,h=max(1,int(w*ratio)),max(1,int(h*ratio))
         pixels=self.painter.render(fmt_image(im),output_size=(w,h),**opts)
-        return surface(w,h,pixels,kind)
+        return self._surface(w,h,pixels,kind)
 
     def linked(self,book,mat,name="_MainTex"):
         ref=mat["textures"].get(name)
@@ -367,4 +376,4 @@ class Palette:
                 if mask_image:
                     rgba_mask=self.painter.render(mask_image,output_size=(w,h),output_srgb=False)
                     pixels[3::4]=bytes(map(min,pixels[3::4],rgba_mask[::4],rgba_mask[1::4]))
-        return surface(w,h,pixels,"fabric")
+        return self._surface(w,h,pixels,"fabric")

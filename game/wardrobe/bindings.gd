@@ -193,6 +193,7 @@ static func restore(key: String) -> Actor:
 	if state.preset < -1 or state.preset >= actor.slots.data.presets.size() or not actor.slots.valid(state):
 		return null
 	actor.slots.current = state
+	actor.source = row.get("source",{}).duplicate(true)
 	return actor
 
 
