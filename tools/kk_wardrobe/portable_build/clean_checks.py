@@ -1,4 +1,7 @@
-"""Exercise the delivered ZIP, not an import from this checkout.
+"""Regression fixtures for the two original pilot exports.
+
+For current cards use verify_cards.py. The hashes below belong to these test
+fixtures only. They are never consulted by the converter or its packager.
 
 The host only copies inputs and checks outputs. Conversion runs in a child
 with its own CPython, empty profile and no KK or Python installation on PATH.
@@ -32,6 +35,7 @@ AUDIT = r"""
 import sys,os
 base=os.path.normcase(os.path.abspath(sys.argv[1]))
 assets=os.path.normcase(os.path.abspath(sys.argv[2]))
+mods=os.path.normcase(os.path.abspath(sys.argv[3]))
 def check(event,args):
     if event in ('subprocess.Popen','os.system','os.startfile','socket.connect','socket.getaddrinfo'):
         raise RuntimeError('unexpected external service '+event)
@@ -42,10 +46,13 @@ def check(event,args):
         if p==assets or p.startswith(assets+os.sep):
             if event=='open' and (args[2] & (os.O_WRONLY|os.O_RDWR|os.O_TRUNC|os.O_CREAT) or not p.endswith('.unity3d')):
                 raise RuntimeError('only read-only KK bundles allowed '+p)
+        elif p==mods or p.startswith(mods+os.sep):
+            if event=='open' and (args[2] & (os.O_WRONLY|os.O_RDWR|os.O_TRUNC|os.O_CREAT) or not p.endswith('.zipmod')):
+                raise RuntimeError('only read-only MOD files allowed '+p)
         elif p!=base and not p.startswith(base+os.sep):
             raise RuntimeError('outside allowed files '+p)
 sys.addaudithook(check)
-del sys.argv[1:3]
+del sys.argv[1:4]
 import runpy
 runpy.run_module('portable',run_name='__main__')
 """
@@ -92,7 +99,7 @@ def extract(archive, root):
     return app
 
 
-def check_output(row, actor):
+def check_output(row, actor, mod_hashes=None):
     package = Path(row["path"])
     ref = EXPECTED[actor]
     receipt = read(package/"receipt.json")
@@ -102,7 +109,7 @@ def check_output(row, actor):
         assert assets["body"][key]==ref[key]
     assert row["card"]==meta["card_sha256"]==ref["card"]
     assert row["actor"]==meta["actor"]==actor+"_09_h00"
-    assert sorted(m["sha256"] for m in meta["mods"].values())==sorted(ref["mods"])
+    assert sorted(m["sha256"] for m in meta["mods"].values())==sorted(mod_hashes or ref["mods"])
     assert meta["shape"]["method"]=="kk-local-curves"
     assert row["library"]["sha256"]==receipt["library_sha256"]
     assert len(meta["sliders"])==44 and abs(meta["shape"]["head_to_ankle_m"]-1.271477)<.000002
@@ -143,11 +150,11 @@ def test(zip_path, root, card, actor, mods, install):
     python = app/"Runtime/python.exe"
     record = []
 
-    def run(title, *, png=chosen, folder=target.parent, success=True, normal=False, flags=()):
+    def run(title, *, png=chosen, folder=target.parent, success=True, normal=False, flags=(), mod_hashes=None):
         # A fresh process for every check. The second pass uses the shipped
         # invocation verbatim, the first includes the additional audit guard.
         token = ("%016x"%(len(record)+1))
-        options = ["-m","portable"] if normal else ["-c",AUDIT,str(root),str(install/"abdata")]
+        options = ["-m","portable"] if normal else ["-c",AUDIT,str(root),str(install/"abdata"),str(folder)]
         cmd = [python,"-I","-B","-X","utf8",*options,"--kk-root",install,*flags,"--mods",folder,"--card",png,"--audit","--ticket",token]
         proc = subprocess.run(cmd,cwd=root,env=env,capture_output=True,timeout=90)
         status = app/"Data/Status"/(token+".json")
@@ -160,7 +167,7 @@ def test(zip_path, root, card, actor, mods, install):
             assert not runtime["outside"] and all(runtime["flags"].values())
             assert all(Path(p).is_relative_to(app/"Runtime") for p in runtime["paths"])
             assert Path(runtime["executable"])==python
-            check_output(data,actor)
+            check_output(data,actor,mod_hashes)
         else:
             assert proc.returncode==2 and data["state"]=="error", (proc.returncode,data)
         record.append(dict(test=title,**data))
@@ -182,16 +189,27 @@ def test(zip_path, root, card, actor, mods, install):
         shutil.copyfile(f,missing/f.name)
     failure = run("missing_after_cached",folder=missing,success=False)
     assert "zipmod" in failure["message"] and failure["code"]=="missing_mods"
-    assert len(failure["missing"])==1 and failure["missing"][0]["sha256"]==EXPECTED[actor]["mods"][-1]
-    assert failure["missing"][0]["status"]=="missing"
+    receipt = read(Path(first["path"])/"receipt.json")
+    missing_guid, = [g for g,m in receipt["info"]["mods"].items()
+                     if m["sha256"]==EXPECTED[actor]["mods"][-1]]
+    # The same pack may also be the sole supplier of a selected body.
+    expected_missing={missing_guid}
+    if receipt["info"]["references"]["body"]["guid"]==missing_guid:
+        expected_missing.add("BodyGUID="+receipt["info"]["body_guid"])
+    assert {item["guid"] for item in failure["missing"]}==expected_missing
+    assert all(item["status"]=="missing" for item in failure["missing"])
     changed = root/"内容变化"
     changed.mkdir()
     for f in selected:
         shutil.copyfile(f,changed/f.name)
     with (changed/selected[0].name).open("ab") as f:
         f.write(b"QA")
-    mismatch = run("modified_same_version",folder=changed,success=False)
-    assert "不匹配" in mismatch["message"] and mismatch["missing"][0]["status"]=="checksum"
+    # A repack with exactly the same assets and manifest may still be used,
+    # but the old cache is never reused after the archive bytes change.
+    fresh = run("modified_same_version",folder=changed,
+                mod_hashes=[sha(changed/f.name) for f in selected])
+    assert fresh["cache"]=="built" and fresh["id"]!=first["id"]
+    assert fresh["head"]==first["head"]
     png = root/"普通截图.png"
     original = chosen.read_bytes()
     png.write_bytes(original[:original.index(b"IEND")+8])

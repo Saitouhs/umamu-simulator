@@ -22,7 +22,7 @@ class Rival:
 
 static func available(player_path: String) -> Array[Rival]:
 	var candidates: Array[Rival] = []
-	for path in Roster.paths():
+	for path in Roster.race_paths():
 		if path != player_path:
 			candidates.append(Rival.new(path, Roster.display_name(path)))
 	var missing := RIVALS - candidates.size()

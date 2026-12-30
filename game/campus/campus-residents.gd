@@ -9,6 +9,7 @@ const Doors := preload("res://game/campus/campus-doors.gd")
 const Walkways := preload("res://game/campus/campus-walkways.gd")
 const Roster := preload("res://game/ui/character-roster.gd")
 
+const Bindings := preload("res://game/wardrobe/bindings.gd")
 const LOAD_RADIUS := 28.0
 const RELEASE_RADIUS := 36.0
 const OUTFIT_OWNERS := {
@@ -24,7 +25,7 @@ class Resident:
 	var identity: String
 	var actor: Runner
 	var unavailable := false
-	var place: int
+	var place := -1
 	var current_exit := -1
 	var previous_exit := -1
 	var waypoint: int
@@ -45,8 +46,32 @@ var _random := RandomNumberGenerator.new()
 
 func _ready() -> void:
 	process_physics_priority = -5
+	add_to_group(&"kk_populations")
+	sync_cast()
+
+
+func sync_cast(changed := "") -> void:
+	var available := Roster.paths()
+	for path in Roster.bindable():
+		if path not in available and not Bindings.lookup(Bindings.NPC+_identity(path)).is_empty():
+			available.append(path)
+	available.append_array(Bindings.keys(Bindings.RESIDENT))
 	var represented := {}
-	for path in Roster.paths():
+	for resident: Resident in residents.duplicate():
+		if resident.path not in available:
+			if is_instance_valid(resident.actor):
+				remove_child(resident.actor)
+				resident.actor.queue_free()
+			residents.erase(resident)
+			continue
+		represented[resident.identity] = true
+		resident.title = Roster.display_name(resident.path)
+		if not changed.is_empty() and changed in [resident.path,Bindings.NPC + resident.identity]:
+			resident.unavailable = false
+			if is_instance_valid(resident.actor):
+				if resident.actor.change_character(resident.path,true):
+					resident.actor.get_node("ResidentName").text = resident.title
+	for path in available:
 		var identity := _identity(path)
 		if represented.has(identity):
 			continue
@@ -56,8 +81,37 @@ func _ready() -> void:
 		resident.title = Roster.display_name(path)
 		resident.identity = identity
 		residents.append(resident)
-	_needs_walkways = not residents.is_empty()
-	set_physics_process(_needs_walkways)
+		if walkways.places.is_empty():
+			_needs_walkways = true
+		else:
+			_place_nearby(resident)
+	if residents.is_empty():
+		_needs_walkways = false
+	set_physics_process(not residents.is_empty())
+
+
+# Prefer an unoccupied waypoint near the player. Keep the ordinary campus
+# population spread out and never spawn a card-only guest off the route graph.
+func _place_nearby(resident: Resident) -> void:
+	var used := {}
+	for other in residents:
+		if other != resident and other.place >= 0:
+			used[other.place] = true
+	var best := INF
+	for index in walkways.places.size():
+		var place := walkways.places[index]
+		if place.exits.is_empty():
+			continue
+		var distance := player.global_position.distance_to(place.position)
+		var score := distance + (1000.0 if used.has(index) else 0.0) + (50.0 if distance < 1.8 else 0.0)
+		if score < best:
+			resident.place = index
+			best = score
+	if resident.place < 0:
+		resident.unavailable = true
+		return
+	resident.location = walkways.places[resident.place].position + Vector3.UP * 0.06
+	resident.idle_left = _random.randf_range(0.6,1.6)
 
 
 func _place_roster() -> void:
@@ -81,6 +135,9 @@ func _place_roster() -> void:
 	residents.shuffle()
 	for index in residents.size():
 		var resident := residents[index]
+		if Bindings.local_path(resident.path) or not ResourceLoader.exists(resident.path,"PackedScene"):
+			_place_nearby(resident)
+			continue
 		resident.place = starts[index]
 		resident.location = walkways.places[resident.place].position + Vector3.UP * 0.06
 		resident.idle_left = _random.randf_range(0.0, 2.0)
@@ -95,7 +152,7 @@ func _physics_process(delta: float) -> void:
 	if _needs_walkways:
 		_place_roster()
 		_needs_walkways = false
-	var player_id := _identity(player.active_character_path)
+	var player_id := _identity(player.roster_path())
 	var nearest: Resident
 	var nearest_distance := LOAD_RADIUS
 	for resident in residents:
@@ -120,6 +177,7 @@ func _physics_process(delta: float) -> void:
 func _spawn(resident: Resident) -> void:
 	var actor := RunnerScene.instantiate() as Runner
 	actor.character_path = resident.path
+	actor.kk_resident_id = resident.identity
 	actor.computer_controlled = true
 	actor.collision_layer = 4
 	actor.set_collision_mask_value(2, true)
@@ -133,6 +191,7 @@ func _spawn(resident: Resident) -> void:
 		return
 	resident.actor = actor
 	var label := Label3D.new()
+	label.name = "ResidentName"
 	label.text = resident.title
 	label.visible = Preferences.show_npc_names
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED

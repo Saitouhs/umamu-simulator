@@ -13,6 +13,9 @@ uniform int family = 0;
 void vertex() {
 	float z = -(MODELVIEW_MATRIX*vec4(VERTEX,1.)).z;
 	float width = clamp(z*.00049,.0004,.00165);
+	if (family == 11) {
+		width *= .50;
+	}
 	VERTEX += NORMAL*width;
 }
 
@@ -36,6 +39,8 @@ void fragment() {
 		ink = vec3(.269,.060,.012);
 	} else if (family==3) {
 		ink = vec3(.049,.009,.013);
+	} else if (family==11) {
+		ink = base.rgb*vec3(.51,.18,.21);
 	}
 	ALBEDO = ink;
 }

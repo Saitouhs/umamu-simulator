@@ -79,8 +79,8 @@ def python_bundle(dest):
             raise RuntimeError("Missing notice for "+name)
         for i,file in enumerate(notices):
             copy(Path(dist.locate_file(file)),dest/"Licenses"/f"{name}-{i+1}.txt")
-    for name in ("__init__","__main__","assets","cache","card","catalog","convert","fit","glb",
-                 "identities","layout","library","paint","pixels","prefab","rig","schema","shape","sources"):
+    for name in ("anatomy","attire","materials","resources","__init__","__main__","assets","cache","card","catalog","convert","fit","glb",
+                 "extensions","identities","layout","library","paint","pixels","png_image","prefab","remap","rig","schema","shape","sources"):
         copy(TOOLS/"portable"/(name+".py"),runtime/"Lib/portable"/(name+".py"))
     (runtime/"Lib/portable"/"__init__.py").read_text("utf8")
     (dest/"Licenses"/"versions.txt").write_text("CPython "+sys.version.split()[0]+"\n"+

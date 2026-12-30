@@ -123,7 +123,7 @@ class Compiler:
                 if not isinstance(block,dict) or block.get("mark")!="【ChaListData】":
                     continue
                 category = block["categoryNo"]
-                if category not in CATEGORIES and category not in (430,431):
+                if category<100 or category>999:
                     continue
                 for i,fields in block["dictList"].items():
                     row = dict(zip(block["lstKey"],fields,strict=True))
@@ -238,7 +238,8 @@ class Compiler:
                 all(signature(local_asset(self.root,n))==v for n,v in self.signatures.items()),
                 "建库时原版资源发生变化，请重试")
         return dict(format=FORMAT,rig=rig,garments=templates,stock=self.images,skin=skin,
-                    entries=catalog,inputs=self.input_hashes,driver=self.painter.driver,
+                    entries=catalog,rows={f"{c}/{i}":r for (c,i),r in self.items.items()},
+                    inputs=self.input_hashes,driver=self.painter.driver,
                     snapshot=self.signatures)
 
 

@@ -98,3 +98,65 @@ class Prefab:
         require(all(max(joints)<len(mesh.bind) for _,_,_,joints,_ in mesh.points()),
                 "顶点引用不存在的骨骼 " + name)
         return mesh, bones[:len(mesh.bind)], materials
+
+
+    def renderers(self, root, *, hide_unassigned=False):
+        """Enumerate components inside only the requested high-poly asset."""
+        for node,(label,_,_,_) in self.branch(root).items():
+            game = pointer(self.book.entry(node,4))
+            components = self.obj(game)[1]
+            mesh = None
+            for c in components:
+                kind = self.book.records.get(c,(0,))[0]
+                if kind==33:
+                    row = self.book.entry(c,33)
+                    pointer(row)
+                    mesh = pointer(row)
+            for c in components:
+                kind = self.book.records.get(c,(0,))[0]
+                if kind not in (23,137):
+                    continue
+                row = self.book.entry(c,kind)
+                pointer(row)
+                row.take(44)
+                pairs = list(struct.iter_unpack("<iq", row.array(12,10000)))
+                # An explicit null material is used for invisible layers. Keep
+                # external references distinct from such deliberate spacers.
+                if hide_unassigned and not any(group or path for group,path in pairs):
+                    continue
+                materials = [path if not group else 0 for group,path in pairs]
+                bones = []
+                if kind==137:
+                    row.take(56)
+                    mesh = pointer(row)
+                    bones = pointers(row)
+                if mesh and materials:
+                    yield label,node,mesh,bones,materials
+
+    def material(self, key):
+        if not key or key not in self.book.records:
+            return dict(name="",textures={},colors={},values={})
+        row = self.book.entry(key,21)
+        name = row.string()
+        row.take(12)
+        row.string()
+        row.take(12)
+        def fields():
+            n = row.u()
+            require(n<=4096, "材质字段过多")
+            return range(n)
+        for _ in fields():
+            row.string()
+            row.string()
+        for _ in fields():
+            row.string()
+        textures = {}
+        for _ in fields():
+            slot = row.string()
+            ext,tid = row.read("<iq")
+            transform = row.read("<4f")
+            if not ext and tid in self.book.records and self.book.records[tid][0]==28:
+                textures[slot]=(self.book.entry(tid,28).string(),tid,transform)
+        values = {row.string():row.read("<f")[0] for _ in fields()}
+        colors = {row.string():row.read("<4f") for _ in fields()}
+        return dict(name=name,textures=textures,values=values,colors=colors)

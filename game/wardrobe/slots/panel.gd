@@ -25,9 +25,14 @@ var _toggles: Array[Button] = []
 var _shoes: Array[Button] = []
 var _poses: Array[Button] = []
 var _note: Label
+var binding_label := ""
 var _apply: Button
 var _cancel: Button
 var _restore: Button
+var _outfits: Control
+var _sources: Control
+var _source_button: Button
+var _report: RichTextLabel
 
 
 func _ready() -> void:
@@ -40,14 +45,26 @@ func _ready() -> void:
 	var sheet := UI.card(center, UI.WHITE, 16, false, 11)
 	sheet.custom_minimum_size = Vector2(980, 600)
 	var title := UI.row(sheet, 13)
-	UI.text(title, str(_lib.data.actor).get_slice("_",0) + "   试衣间", 25, UI.INK, true)
+	var heading := UI.text(title, str(_lib.data.card.get("label",_lib.data.actor)) + "   试衣间", 23, UI.INK, true)
+	heading.clip_text = true
+	heading.custom_minimum_size.x = 324
+	heading.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	heading.tooltip_text = heading.text
 	var card: Dictionary = _lib.data.card
-	UI.text(title, "原卡身高值 %d    ·    头部 %s    ·    衣柜 %d 件" % [
-			roundi(float(card.sliders[0]) * 100.), card.head_version, _lib.data.items.size()], 15, UI.GREY, true)
+	var origin := "原版" if card.get("head_guid") == "stock" else str(card.head_version)
+	if origin.is_empty():
+		origin = "MOD"
+	var detail := UI.text(title, "身高值 %d   ·   头部 %s   ·   衣柜 %d 件" % [
+			roundi(float(card.sliders[0]) * 100.), origin.left(10), _lib.data.items.size()], 15, UI.GREY, true)
+	detail.tooltip_text = str(card.get("head_guid","")) + "  " + str(card.head_version)
+	if card.get("mods") != null:
+		detail.text += "   ·   %d 个 MOD" % int(card.mods)
 	UI.stretch(title)
+	_source_button = UI.button(title,"资源来源",_toggle_sources,UI.Tone.BLUE)
+	_source_button.tooltip_text = "查看此转换包使用的 MOD、版本及转入 Godot 时的处理记录"
 	var source := UI.button(title, "更换卡片", choose_source.emit, UI.Tone.SOFT)
 	source.custom_minimum_size.x = 110
-	source.tooltip_text = "选择 MOD 目录或更换 KK 角色卡"
+	source.tooltip_text = "选择 KK 安装目录或更换角色卡"
 	var sides := UI.row(sheet, 13)
 	UI.expand(sides, true)
 	_preview(sides)
@@ -62,6 +79,9 @@ func _ready() -> void:
 	_cancel.custom_minimum_size.x = 94
 	_apply = UI.button(footer, "应用到角色" if in_game else "保存搭配", _commit, UI.Tone.ACTION)
 	_apply.custom_minimum_size.x = 154
+	if not binding_label.is_empty():
+		_apply.text = "确认绑定"
+		_apply.tooltip_text = "应用到 "+binding_label
 	var candidate := actor.instantiate()
 	if not candidate or not _view.show_model(candidate):
 		_note.text = "预览加载失败。请检查本地衣柜。"
@@ -99,6 +119,7 @@ func _preview(parent: Control) -> void:
 
 func _controls(parent: Control) -> void:
 	var form := UI.card(parent,UI.WHITE,11,true,5)
+	_outfits = form.get_parent()
 	var row := UI.row(form,8)
 	_name(row,"预设")
 	var titles: Array[String] = []
@@ -141,6 +162,64 @@ func _controls(parent: Control) -> void:
 	_recall.custom_minimum_size = Vector2(143,36)
 	_recall.disabled = _lib.saved_look().is_empty()
 	_keep.tooltip_text = "每张原卡单独保存一套搭配。"
+
+
+func _toggle_sources() -> void:
+	if not _sources:
+		# Build details lazily. The loaded receipt belongs to this exact cache
+		# entry and remains valid when the original PNG has moved.
+		var view := UI.card(_outfits.get_parent(),UI.WHITE,16,true,10)
+		_sources = view.get_parent()
+		_sources.custom_minimum_size.y = _outfits.size.y
+		UI.text(view,"本次转换使用的资源",20,UI.INK)
+		_report = RichTextLabel.new()
+		_report.selection_enabled = true
+		_report.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_report.add_theme_color_override("default_color",UI.GREY)
+		_report.add_theme_font_size_override("normal_font_size",16)
+		_report.add_theme_constant_override("line_separation",5)
+		UI.expand(_report,true)
+		view.add_child(_report)
+		_write_sources()
+	_outfits.visible = not _outfits.visible
+	_sources.visible = not _outfits.visible
+	_source_button.text = "资源来源" if _outfits.visible else "返回换装"
+	if _fit:
+		_refresh()
+
+
+func _section(text: String) -> void:
+	_report.push_color(UI.INK)
+	_report.add_text(text + "\n")
+	_report.pop()
+
+
+func _write_sources() -> void:
+	var card: Dictionary = _lib.data.card
+	var notes: Array = card.get("notes",[])
+	var guids := actor.packages.keys()
+	guids.sort()
+	var head := str(card.get("head_guid",""))
+	var body := str(card.get("body_guid",""))
+	_section("头部与身体")
+	_report.add_text("头部  ·  " + ("KK 原版" if head=="stock" else head) + "\n")
+	_report.add_text("身体  ·  " + ("KK 原版" if body in ["stock-f","stock-m"] else body) + "\n\n")
+	_section("转换提示  ·  %d 项" % notes.size())
+	if notes.is_empty():
+		_report.add_text("没有额外提示。光照、表情和动态效果仍会与 KK 有差异。\n")
+	for line: Variant in notes:
+		_report.add_text("•  " + str(line) + "\n")
+	_section("\n已加载的 MOD  ·  %d 个" % guids.size())
+	if guids.is_empty():
+		_report.add_text("本次转换没有使用外部 zipmod。")
+	for guid: String in guids:
+		var pack: Dictionary = actor.packages[guid]
+		var label := str(pack.get("label",guid))
+		# add_text treats manifest strings literally, including brackets.
+		_section(label + "    " + str(pack.get("version","")))
+		if label!=guid:
+			_report.add_text(guid + "\n")
+		_report.newline()
 
 
 func _name(row: Control, title: String) -> void:
@@ -187,6 +266,16 @@ func _refresh(failed := false) -> void:
 		_note.text = "这件上衣自带裙装。换回分体上衣后恢复下装。"
 	if int(draft.hidden) & 1 or (int(draft.hidden) & 2 and not display.blocked.has(1)):
 		_note.text = "隐藏外衣时保留运动打底。"
+	var notes: Variant = _lib.data.card.get("notes",[])
+	_note.tooltip_text = ""
+	if notes is Array and not notes.is_empty():
+		_note.tooltip_text = "\n".join(notes)
+		_note.text = "转换提示  ·  " + str(notes[0])
+		if notes.size()>1:
+			_note.text += "  （共 %d 项，悬停查看）" % notes.size()
+	if _sources and _sources.visible:
+		_note.text = "选中文字可复制   ·   Esc 返回换装"
+		_note.tooltip_text = ""
 	if failed:
 		_note.text = "部件校验失败，保留原搭配。"
 	_note.add_theme_color_override("font_color",Color("ae3855") if failed else UI.GREY)
@@ -283,6 +372,11 @@ func _commit() -> void:
 func _unhandled_key_input(event: InputEvent) -> void:
 	if not is_visible_in_tree() or not event is InputEventKey or event.echo or not event.pressed:
 		return
+	if _sources and _sources.visible and event.physical_keycode in [KEY_ESCAPE,KEY_0,KEY_J]:
+		_toggle_sources()
+		if event.physical_keycode == KEY_ESCAPE:
+			get_viewport().set_input_as_handled()
+			return
 	match event.physical_keycode:
 		KEY_ESCAPE:
 			cancelled.emit()

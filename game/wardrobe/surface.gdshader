@@ -4,6 +4,7 @@ shader_type spatial;
 render_mode unshaded, cull_disabled, fog_disabled;
 
 uniform sampler2D atlas : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D gloss : source_color, hint_default_black, filter_linear_mipmap, repeat_enable;
 uniform sampler2D coverage : hint_default_white, filter_linear, repeat_enable;
 uniform vec4 tint : source_color = vec4(1.0);
 uniform int family = 0;
@@ -47,7 +48,7 @@ vec3 surface_color(vec3 c, vec3 normal, vec3 view, vec2 zone) {
 			if (family == 1) {
 				c = c*vec3(1.01,.972,.927);
 			} else {
-				c = c*vec3(1.045,.994,.955);
+				c = c*vec3(1.045,.976,.964);
 				float brows = 1.-smoothstep(.5,.73,luma);
 				c = mix(c,c*vec3(.84,.26,.15),brows);
 				shade *= .26;
@@ -61,6 +62,19 @@ vec3 surface_color(vec3 c, vec3 normal, vec3 view, vec2 zone) {
 		dark = vec3(.69,.49,.57);
 	} else if (family == 4) {
 		return (c-.35)*1.11+.4;
+	} else if (family == 8) {
+		// Stock hair has card-dyed gradients. Keep the hue of the dye.
+		float neutral = 1. - smoothstep(.03,.21,max(max(c.r,c.g),c.b)-min(min(c.r,c.g),c.b));
+		c = pow(clamp(c,vec3(0.),vec3(1.)),vec3(1.63));
+		c *= mix(vec3(.97,.86,.88),vec3(.965,.904,1.074),neutral);
+		dark = vec3(.69,.62,.78);
+	} else if (family == 9) {
+		return c * vec3(.79,.65,.65);
+	} else if (family == 10) {
+		return mix(vec3(.68,.32,.26),c,.12);
+	} else if (family == 11) {
+		c *= vec3(1.,.89,.88);
+		dark = vec3(.85,.61,.69);
 	} else if (family == 5) {
 		float blue = smoothstep(.05,.18,c.b-c.r);
 		vec3 pale = mix(vec3(luma),c,1.13)*vec3(1.094,1.077,1.086);
@@ -76,8 +90,10 @@ vec3 surface_color(vec3 c, vec3 normal, vec3 view, vec2 zone) {
 	} else if (family == 7) {
 		c = mix(vec3(luma),c,1.3)*vec3(1.22,.83,.9);
 	} else {
-		c = mix(vec3(luma),c,1.52)*vec3(1.04,1.04,1.21);
-		c.r *= 1.-.37*smoothstep(.05,.13,c.b-c.r)*(1.-smoothstep(.25,.77,luma));
+		// Keep dyes in range. The preset jacket, red ties and coloured
+		// zipmod accessories use the same stock camera response.
+		c = mix(vec3(luma),c,1.12)*vec3(.99,.997,1.078);
+		c.r *= 1.-.25*smoothstep(.05,.13,c.b-c.r)*(1.-smoothstep(.25,.77,luma));
 	}
 	c *= mix(vec3(1.),dark,shade);
 	float edge = 1.-smoothstep(.04,.13,facing);
@@ -101,5 +117,10 @@ void fragment() {
 	}
 	vec3 n = normalize(NORMAL) * (FRONT_FACING ? 1. : -1.);
 	vec3 rgb = surface_color(from_linear(texel.rgb),n,VIEW,COLOR.rg*sports_layer);
+	if (family == 8) {
+		vec2 gloss_uv = UV2 + vec2(0.,.085);
+		float shine = pow(max(texture(gloss,gloss_uv).r,0.),.32);
+		rgb = mix(rgb,vec3(1.,.925,.94),.63*shine);
+	}
 	ALBEDO = display_input(rgb);
 }

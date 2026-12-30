@@ -51,6 +51,56 @@ float4 ps(float4 pos : SV_POSITION) : SV_Target {
         v.rgb = lerp(v.rgb,v.rgb*colors[2].rgb,mc.y);
         v.a = 1;
     }
+    if (cfg.z == 3) {
+        // Multiply a single KK colour, retaining the source opacity.
+        v *= colors[0];
+    } else if (cfg.z == 4) {
+        float3 mc = src.SampleLevel(tiled,uv,0).rgb;
+        v = float4(lerp(lerp(colors[0].rgb,colors[1].rgb,mc.g), colors[2].rgb,mc.b), 1);
+    } else if (cfg.z == 5) {
+        // Iris pigment and the selected gradient map in original KK UVs.
+        float2 p = saturate((uv-.5)*scale.xy+.5+pattern.xy);
+        v = src.SampleLevel(tiled,p,0);
+        float2 g = float2(p.x, saturate((p.y-.5)*max(.1,1+pattern.w)+.5+pattern.z));
+        float ramp = mask.SampleLevel(tiled,g,0).r;
+        float3 tint = lerp(colors[0].rgb,colors[1].rgb,ramp);
+        // A non-sRGB iris stores the colour mask, including very low
+        // but nonzero values inside the pupil. Retain those midtones.
+        float3 base = pow(saturate(v.rgb),lerp(.72,1.4,saturate(colors[2].x)));
+        v.rgb = lerp(base*tint, saturate(1.82*base*tint),colors[2].x);
+        v.rgb *= lerp(float3(1,.92,1.09),float3(1,1,1),saturate(p.y*2.-.3));
+    } else if (cfg.z == 9) {
+        float2 p = (uv-.5)*scale.xy+.5+pattern.xy;
+        float4 hi = mask.SampleLevel(tiled,saturate(p+float2(0,pattern.z)),0)*colors[0];
+        float4 lo = clothPattern.SampleLevel(tiled,saturate(p+float2(0,pattern.w)),0)*colors[1];
+        v.rgb = lerp(lerp(v.rgb,lo.rgb,lo.a),hi.rgb,hi.a);
+        v.a = max(v.a,max(hi.a,lo.a));
+    } else if (cfg.z == 10) {
+        v.rgb = lerp(colors[0].rgb,colors[1].rgb,v.r);
+    } else if (cfg.z == 11) {
+        float2 p = (uv-pattern.xy)*scale.xy+.5;
+        float4 decal = mask.SampleLevel(tiled,saturate(p),0)*colors[0];
+        if (all(p>=0) && all(p<=1)) {
+            v.rgb = lerp(v.rgb,decal.rgb,decal.a);
+            v.a = max(v.a,decal.a);
+        }
+    } else if (cfg.z == 12) {
+        // The lip seam in stock face UVs is subpixel at game distance.
+        // Keep the original mouth geometry and tint its surface crease.
+        float u = abs(uv.x-.5);
+        float y = .287 + .001*smoothstep(.006,.04,u);
+        float crease = (1-smoothstep(.002,.004,abs(uv.y-y))) * (1-smoothstep(.032,.043,u));
+        v.rgb = lerp(v.rgb,float3(.45,.14,.095),.8*crease);
+    } else if (cfg.z >= 6 && cfg.z <= 8) {
+        float3 mc = mask.SampleLevel(tiled,uv,0).rgb;
+        float amount = cfg.z==6 ? mc.r : (cfg.z==7 ? mc.g : mc.b);
+        float3 shade = colors[0].rgb;
+        if (cfg.w > 0) {
+            float w = max(1-pattern.a,clothPattern.Sample(weave,uv*scale.xy).r);
+            shade = lerp(pattern.rgb,shade,w);
+        }
+        v.rgb *= lerp(float3(1,1,1),shade,amount);
+    }
     return v;
 }
 """
@@ -70,6 +120,27 @@ def _own(stack, handle):
     require(handle.value, "Direct3D 未返回资源")
     stack.callback(_call,handle,2,U,())
     return handle
+
+
+def fmt_image(im):
+    w,h,kind,srgb,pixels=im
+    if kind in (1,5,14,63):
+        n=w*h
+        require(0<w<=4096 and 0<h<=4096 and len(pixels)>=n*(1 if kind in (1,63) else 4),
+                "KK 贴图尺寸或数据长度有误")
+        if kind in (1,63):
+            raw=bytearray(b"\xff"*4*n)
+            if kind==1:
+                raw[3::4]=pixels[:n]
+            else:
+                for j in range(3):
+                    raw[j::4]=pixels[:n]
+        else:
+            raw=bytearray(n*4)
+            for i,c in enumerate((1,2,3,0) if kind==5 else (2,1,0,3)):
+                raw[i::4]=pixels[c:n*4:4]
+        return w,h,4,srgb,raw
+    return im
 
 
 class Painter(ExitStack):
@@ -139,8 +210,18 @@ class Painter(ExitStack):
 
     def upload(self, scope, image):
         w,h,kind,srgb,pixels = image
+        if kind in (1,5,14,63):
+            # Also normalize masks/patterns supplied as secondary textures.
+            w,h,kind,srgb,pixels = fmt_image(image)
         require(kind in (3,4,10,12,25) and 0<w<=4096 and 0<h<=4096,
                 "不支持的 KK 贴图格式或尺寸 "+str(kind))
+        if kind in (10,12,25) and (w%4 or h%4):
+            # D3D11 requires a whole number of 4x4 blocks at mip zero.
+            # Decode padded edge texels once, then retain exactly the KK area.
+            width,height=(w+3)&~3,(h+3)&~3
+            expanded=self.render((width,height,kind,srgb,pixels),output_srgb=srgb)
+            pixels=b"".join(expanded[y*width*4:(y*width+w)*4] for y in range(h))
+            kind=4
         if kind in (3,4):
             count = w*h
             require(len(pixels)>=count*kind, "KK 贴图不完整")

@@ -4,22 +4,14 @@ extends RefCounted
 const Library := preload("res://game/wardrobe/slots/library.gd")
 const Fitting := preload("res://game/wardrobe/slots/fitting.gd")
 const Paint := preload("res://game/wardrobe/paint.gd")
-const VERSIONS := {
-	"1003_09_h00": ["0.48.0","saitou.umapair.collection.1003.28bd5b95513e.native0_48_0"],
-	"1019_09_h00": ["0.50.0","saitou.umapair.collection.1019.c82161760353.native0_50_0"],
-}
-const BODIES := {
-	"saitou.v028neck.32_df4267729a.body": [9161,9071,15410],
-	"saitou_uma_generic_neck_tongue_v028": [8431,8431,14208],
-}
 const MOUNT := "cf_s_head"
-const CARD_SHA := "f7910edf73603b151c686ca04043ba46704bf615aab7f94e7922049424318da2"
 
 var folder: String
 var body_path: String
 var slots := Library.new()
 var _card_head := ""
 var _head_asset := ""
+var packages: Dictionary = {}
 
 
 func open_package(path: String, result: Dictionary = {}) -> bool:
@@ -37,8 +29,78 @@ func open_package(path: String, result: Dictionary = {}) -> bool:
 			return false
 	if not slots.load_catalog(folder.path_join("slots")) or not _accept_card(expected, receipt.get("info", {})):
 		return false
+	if int(slots.data.card.get("portable",0)) >= 4 and not _verify_inventory(receipt):
+		return false
+	var sources: Variant = receipt.info.get("mods",{})
+	if not sources is Dictionary or int(slots.data.card.get("mods",sources.size()))!=sources.size():
+		return false
+	for guid: String in sources:
+		if not sources[guid] is Dictionary:
+			return false
+	packages = sources
 	body_path = slots.folder.path_join(slots.data.body.file)
 	return true
+
+
+func _verify_inventory(receipt: Dictionary) -> bool:
+	var files: Variant = receipt.get("files")
+	var assets: Dictionary = receipt.assets
+	if not files is Dictionary or files.size() < 5 or files.size() > 4096:
+		return false
+	if assets.get("body") != slots.data.body or int(assets.get("bones",0)) != int(slots.data.bones):
+		return false
+	if int(assets.get("items",-1)) != slots.data.items.size() or int(assets.get("accessories",0)) != slots.data.accessories.size():
+		return false
+	var prefix := "slots/" + str(assets.revision) + "/"
+	for file: String in [_head_asset,"head.json","slots/active.json",prefix+"catalog.json",prefix+"body.glb"]:
+		if not files.has(file):
+			return false
+	for key: String in files:
+		if not (key in [_head_asset,"head.json","slots/active.json"] or (key.begins_with(prefix) and key==prefix+key.get_file())):
+			return false
+		if not key.get_file().is_valid_filename() or not files[key] is String or files[key].length()!=64:
+			return false
+		var path := folder.path_join(key)
+		if not FileAccess.file_exists(path) or FileAccess.get_sha256(path)!=files[key]:
+			return false
+	for section: Dictionary in [slots.data.items,slots.data.accessories]:
+		for key: String in section:
+			var part: Dictionary = section[key]
+			if files.get(prefix+str(part.file)) != part.get("sha256"):
+				return false
+			for layer in ["body_mask","inner_mask"]:
+				if part.has(layer) and files.get(prefix+str(part[layer].file)) != part[layer].get("sha256"):
+					return false
+	return true
+
+
+# A card preserves the original reference. A validated Sideloader migration may
+# point its resource at a different package on this machine.
+static func _head_provider(info: Dictionary) -> String:
+	var refs: Variant = info.get("references",{})
+	if not refs is Dictionary:
+		return ""
+	var provider := "stock"
+	if refs.has("face"):
+		var face: Variant = refs.face
+		if not face is Dictionary or not face.get("guid") is String or face.guid.is_empty():
+			return ""
+		var resolved: Variant = face.get("migration",face)
+		if not resolved is Dictionary or not resolved.get("guid") is String:
+			return ""
+		provider = resolved.guid
+	else:
+		# Old cards can omit a stable head's GUID. Accept only the single
+		# category-100 lookup recorded by the local converter for this card.
+		var recovered: Variant = info.get("inferred",{})
+		if not recovered is Dictionary:
+			return ""
+		for key: String in recovered:
+			if key.begins_with("100/"):
+				if provider!="stock" or not key.substr(4).is_valid_int() or not recovered[key] is String:
+					return ""
+				provider = recovered[key]
+	return provider if info.get("head_guid",provider)==provider else ""
 
 
 func _accept_card(result: Dictionary, info: Dictionary) -> bool:
@@ -46,40 +108,40 @@ func _accept_card(result: Dictionary, info: Dictionary) -> bool:
 		return false
 	var meta: Dictionary = slots.data.card
 	var actor_id := str(slots.data.actor)
-	var body_id := str(meta.get("body_guid", ""))
-	if not VERSIONS.has(actor_id) or not BODIES.has(body_id):
-		return false
-	var identity: Array = VERSIONS[actor_id]
-	var topology: Array = BODIES[body_id]
 	var portable: bool = Library.is_portable(meta)
+	var count := 7
 	if portable:
-		if info.get("actor") != actor_id or info.get("body_guid") != body_id or meta.get("head_guid") != identity[1]:
+		count = info.get("coordinates",[]).size()
+		if count < 1 or count > 32 or slots.data.presets.size() != count + 1:
+			return false
+		if info.get("actor") != actor_id or info.get("body_guid") != meta.get("body_guid"):
 			return false
 		if info.get("body_sha256") != meta.get("body_sha256") or info.get("sliders") != meta.get("sliders"):
 			return false
-		if info.get("references", {}).get("face", {}).get("guid") != identity[1]:
+		var face_id := _head_provider(info)
+		if face_id.is_empty() or face_id!=meta.get("head_guid") or info.get("selected") != meta.get("selected"):
 			return false
-		if info.get("coordinates", []).size()!=7 or info.get("selected") != meta.get("selected"):
-			return false
-		if int(slots.data.body.get("referenced",0))!=topology[1] or int(slots.data.body.get("triangles",0))!=topology[2]:
-			return false
-		var body_version := "1.0.0" if topology[0]==9161 else str(identity[0])
-		if meta.get("body_version")!=body_version:
-			return false
-	else:
-		if result.card!=CARD_SHA or actor_id!="1003_09_h00" or topology[0]!=9161 or meta.get("body_version")!="1.0.0":
-			return false
-		if meta.get("school_version")!="1.0" or not is_equal_approx(float(meta.sliders[0]),.30):
-			return false
+		if int(meta.get("portable",0)) >= 4:
+			for field: String in ["head","body"]:
+				var guid := face_id if field=="head" else str(info.get("references",{}).get("body",{}).get("guid",""))
+				var version: Variant = "base" if guid=="stock" else info.get("mods",{}).get(guid,{}).get("version")
+				if version == null or version != meta.get(field+"_version"):
+					return false
+			if meta.get("sex")!=info.get("sex") or meta.get("label")!=info.get("label"):
+				return false
+	var body: Dictionary = slots.data.body
+	if int(body.get("vertices",0)) < 1 or int(body.get("referenced",0)) < 1 or int(body.get("triangles",0)) < 1:
+		return false
+	if int(body.referenced)>int(body.vertices) or not int(slots.data.get("bones",0)) in range(1,4097):
+		return false
 	_head_asset = "heads/" + actor_id + ".glb"
 	var head := folder.path_join(_head_asset)
 	if slots.folder.get_file()!=result.get("revision") or meta.get("sha256")!=result.get("card") \
-			or meta.get("head_version")!=identity[0] or int(slots.data.body.get("vertices",-1))!=topology[0] \
 			or meta.get("sliders",[]).size()!=44 or not Library._embedded(head) \
 			or meta.get("head_sha256")!=result.get("head") or FileAccess.get_sha256(head)!=meta.get("head_sha256"):
 		return false
 	for slider: Variant in meta.sliders:
-		if not (slider is int or slider is float) or not is_finite(slider) or slider<0. or slider>1.:
+		if not (slider is int or slider is float) or not is_finite(slider) or slider < -3. or slider > 4.:
 			return false
 	var seen := {}
 	for i in slots.data.presets.size():
@@ -87,7 +149,7 @@ func _accept_card(result: Dictionary, info: Dictionary) -> bool:
 		if not row.has("coordinate"):
 			continue
 		var index := int(row.coordinate)
-		if index<0 or index>6 or seen.has(index) or row.get("ids",[]).size()!=9:
+		if index<0 or index>=count or seen.has(index) or row.get("ids",[]).size()!=9:
 			return false
 		if portable:
 			var coordinate: Dictionary = info.coordinates[index]
@@ -102,13 +164,9 @@ func _accept_card(result: Dictionary, info: Dictionary) -> bool:
 				if int(part.native)!=int(row.ids[j]) or not index in part.get("from_card",[]):
 					return false
 		seen[index] = i
-	if seen.size()!=7 or not seen.has(int(meta.selected)):
+	if seen.size()!=count or not seen.has(int(meta.selected)):
 		return false
 	var first := slots.preset(seen[int(meta.selected)])
-	if not portable and (first.items[0]!="school01" or int(slots.data.items.school01.native)!=77302102):
-		return false
-	if slots.data.items.has("school01") and (meta.get("school_version")!="1.0" or int(slots.data.items.school01.native)!=77302102):
-		return false
 	slots.current = first
 	_card_head = meta.head_sha256
 	return true

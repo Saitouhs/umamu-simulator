@@ -48,7 +48,7 @@ Run directly toward a low barrier to vault it. One Academy day lasts **24 real m
 
 ### Optional local KK wardrobe
 
-Open the [1003 fitting room](docs/kk-wardrobe.md) directly, or press **Ctrl+J** while exploring to preview and apply an outfit. The standalone source export needs no campus scene. The character card, mods, local Unity toolchain and generated assets stay outside Git.
+Press **Ctrl+K** in the campus to [assign a local KK card](docs/kk-wardrobe.md) to a playable character, campus resident or race opponent. **Ctrl+J** opens a temporary fitting room. The optional Windows converter reads cards, outfits and zipmods from the selected local installation. The standalone viewer needs no campus scene. Keep cards, mods, caches and generated assets outside Git.
 
 ## Background music
 

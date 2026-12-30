@@ -9,10 +9,12 @@ import time
 
 from .card import Invalid, decode, digest, require
 from .convert import build, json_bytes
-from .identities import identities
+from .identities import resolve
+from .remap import unqualified
+from .catalog import local_asset, signature
 from .library import ensure, installation
 from .schema import FORMAT, stamp
-from .sources import MissingMods, actual, discover, mods_folder, profile, read_card
+from .sources import MissingMods, actual, mods_folder, read_card
 
 
 def load(path):
@@ -63,7 +65,7 @@ def inventory(folder):
     for file in sorted(folder.rglob("*")):
         require(file.resolve()==file, "缓存包含外部链接")
         if file.is_file() and file.name!="receipt.json":
-            require(file.stat().st_size <= (32<<20), "缓存文件大小异常")
+            require(file.stat().st_size <= (96<<20), "缓存文件大小异常")
             result[file.relative_to(folder).as_posix()] = digest(file.read_bytes())
     return result
 
@@ -71,7 +73,7 @@ def inventory(folder):
 def verify(path, revision, stamp_id):
     try:
         if (not path.is_dir() or path.resolve()!=path or (path/"receipt.json").resolve()!=path/"receipt.json"
-                or (path/"receipt.json").stat().st_size>512<<10):
+                or (path/"receipt.json").stat().st_size>8<<20):
             return None
         raw = (path/"receipt.json").read_bytes()
         if digest(raw)!=stamp_id:
@@ -99,34 +101,46 @@ def convert(kk_root,card,output,report,*,mods=None,rebuild=False,reindex=False,s
         return dict(library=library,cache=library["cache"],seconds=round(time.perf_counter()-start,3))
     report(15,"正在读取原始 KK 卡与 KKEx 数据")
     info,body,clothes = decode(read_card(card))
-    db.update(identities())
-    wanted = profile(db,info)
     root = mods_folder(mods) if mods else kk/"mods"
     if not mods and root.exists():
         root = actual(root)
         require(root.is_dir(),"所选 KK 下的 mods 不是目录")
-    report(16,"查找 "+info["actor"]+" 对应的 "+str(len(wanted))+" 个 MOD")
+    report(16,"查找本机 MOD · "+info["label"])
     pointers = safe_directory(cache,"Index")
     packages = safe_directory(cache,"Packages")
     index = pointers/("mods-"+stamp(os.path.normcase(str(root)))[:20]+".json")
     try:
-        sources,hints,opened = discover(root,wanted,report,{} if reindex else load(index))
+        slots = unqualified(info,clothes,db["rows"])
+        wanted,sources,hints,opened = resolve(root,info,{} if reindex else load(index),report,
+                                              abdata=kk/"abdata",untagged=slots)
     except MissingMods as exc:
+        if hasattr(exc,"hints"):
+            with exclusive(cache):
+                save(index,exc.hints)
         exc.library = library
         exc.actor = info["actor"]
         raise
     fingerprint = stamp(dict(format=FORMAT,installation=library["id"],library=library["sha256"],
-                             code=source,card=info["card_sha256"],mods=wanted))
+                             code=source,card=info["card_sha256"],mods=wanted,
+                             inferred=info.get("inferred",{}),references=info["references"]))
     marker = pointers/("package-"+fingerprint+".json")
     report(18,"正在复核本机缓存")
     with exclusive(cache):
-        save(index,{**load(index),**hints})
+        if hints is not None and (opened or reindex or len(hints)!=len(load(index))):
+            save(index,hints)
         pointer = load(marker)
         package = pointer.get("id","")
         result = None
         if (not rebuild and isinstance(package,str) and len(package)==16 and
                 all(c in "0123456789abcdef" for c in package)):
             result = verify(packages/package,fingerprint,pointer.get("receipt"))
+        if result:
+            try:
+                previous=result["info"]["stock_inputs"]
+                if any(signature(local_asset(kk/"abdata",n))!=v for n,v in previous.items()):
+                    result=None
+            except (Invalid,KeyError,TypeError,OSError):
+                result=None
         cached = result is not None
         if not cached:
             package = fingerprint[:16]
@@ -136,7 +150,7 @@ def convert(kk_root,card,output,report,*,mods=None,rebuild=False,reindex=False,s
             pending.mkdir()
             try:
                 info.update(mods=wanted)
-                assets = build(pending,db,info,body,clothes,sources,report,software=library["driver"]=="WARP")
+                assets = build(pending,db,info,body,clothes,sources,report,root=kk/"abdata",software=library["driver"]=="WARP")
                 result = dict(schema=1,key=fingerprint,library_sha256=library["sha256"],info=info,
                               assets=assets,files=inventory(pending))
                 raw = json_bytes(result)
@@ -151,8 +165,9 @@ def convert(kk_root,card,output,report,*,mods=None,rebuild=False,reindex=False,s
                     shutil.rmtree(pending)
     assets = result["assets"]
     return dict(library=library,id=package, path=str(packages/package), cache="hit" if cached else "built",
-                actor=info["actor"],card=info["card_sha256"],head=assets["head"]["sha256"],
+                actor=info["actor"],label=info["label"],accessories=assets.get("accessories",0),card=info["card_sha256"],head=assets["head"]["sha256"],
                 revision=assets["revision"],items=assets["items"],presets=assets["presets"],
                 coordinates=assets["coordinates"],body=info["body_guid"],scanned=opened,
                 vertices=assets["body"]["vertices"],mods=len(sources),
+                notes=result["info"].get("approximations",[]),extensions=result["info"].get("extensions",{}),
                 seconds=round(time.perf_counter()-start,3))

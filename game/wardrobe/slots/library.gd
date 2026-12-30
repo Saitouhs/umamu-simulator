@@ -14,14 +14,23 @@ var _verified := {}
 static func is_portable(card: Dictionary) -> bool:
 	# Godot parses a JSON number as float. Array.has uses strict types.
 	var version: Variant = card.get("portable", 0)
-	return version == 2 or version == 3
+	return version == 2 or version == 3 or version == 4
 
 
 static func _read(path: String) -> Dictionary:
 	if not FileAccess.file_exists(path):
 		return {}
-	var value: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
-	return value if value is Dictionary else {}
+	var file := FileAccess.open(path,FileAccess.READ)
+	if not file or file.get_length()>8*1024*1024:
+		return {}
+	var raw := file.get_as_text()
+	file.close()
+	# A Windows status file may be atomically replaced between polls.
+	# Treat an interrupted read as unavailable. Invalid packages never load.
+	var doc := JSON.new()
+	if raw.is_empty() or doc.parse(raw)!=OK or not doc.data is Dictionary:
+		return {}
+	return doc.data
 
 
 func _verified_file(desc: Dictionary, suffix: String) -> String:
@@ -48,7 +57,20 @@ func load_catalog(root: String) -> bool:
 	if not FileAccess.file_exists(catalog) or FileAccess.get_sha256(catalog).left(16) != id:
 		return false
 	data = _read(catalog)
-	if data.get("schema") != 1 or data.get("actor") not in ["1003_09_h00","1019_09_h00"] or not data.get("items") is Dictionary:
+	var label := str(data.get("actor",""))
+	if data.get("schema") != 1 or not data.get("items") is Dictionary or data.items.size() > 512:
+		return false
+	if label.is_empty() or label.length()>96 or not label.is_valid_filename() or label.get_file()!=label:
+		return false
+	if not data.has("accessories"):
+		data.accessories = {}
+	if not data.accessories is Dictionary or data.accessories.size()>512:
+		return false
+	for key: String in data.accessories:
+		var extra: Dictionary = data.accessories[key]
+		if not key.is_valid_filename() or key in data.items or extra.get("file") != key+".glb" or not extra.get("meshes") is Array:
+			return false
+	if not data.get("presets") is Array or data.presets.size()>33:
 		return false
 	if not data.get("presets") is Array or data.presets.is_empty() or data.get("slots",[]).size() != N:
 		return false
@@ -69,7 +91,7 @@ func load_catalog(root: String) -> bool:
 				return false
 			for index in item.from_card.size():
 				var coordinate: int = int(item.from_card[index])
-				if coordinate<0 or coordinate>6 or coordinate!=item.from_card[index]:
+				if coordinate<0 or coordinate>=data.presets.size()-1 or coordinate!=item.from_card[index]:
 					return false
 				item.from_card[index] = coordinate
 	for i in data.presets.size():
@@ -81,7 +103,7 @@ func load_catalog(root: String) -> bool:
 
 func preset(index: int) -> Dictionary:
 	var row: Dictionary = data.presets[index]
-	return {"items": row.items.duplicate(), "hidden": int(row.hidden), "shoe": int(row.shoe), "preset": index}
+	return {"items": row.items.duplicate(), "hidden": int(row.hidden), "shoe": int(row.shoe), "preset": index, "extras": row.get("extras",[]).duplicate(), "hide_hair":row.get("hide_hair",false)}
 
 
 func choices(slot: int) -> Array[String]:
@@ -97,6 +119,13 @@ func valid(state: Dictionary) -> bool:
 		return false
 	if not state.get("hidden") is int or state.hidden < 0 or state.hidden >= (1 << N):
 		return false
+	if not state.get("hide_hair",false) is bool:
+		return false
+	if not state.get("extras",[]) is Array or state.get("extras",[]).size()>256:
+		return false
+	for extra: Variant in state.get("extras",[]):
+		if not extra is String or not data.accessories.has(extra):
+			return false
 	for i in N:
 		if not state.items[i] is String:
 			return false
@@ -154,7 +183,7 @@ func mask(row: Dictionary, key: String) -> Texture2D:
 func meshes(key: String, rig: Skeleton3D) -> Array:
 	if _assets.has(key):
 		return _assets[key]
-	var row: Dictionary = data.items[key]
+	var row: Dictionary = data.items.get(key,data.accessories.get(key,{}))
 	var path := _verified_file(row,".glb")
 	if path.is_empty() or not _embedded(path):
 		return []
@@ -237,7 +266,7 @@ func save_look(value: Dictionary) -> bool:
 	var file := FileAccess.open(path+".new",FileAccess.WRITE)
 	if not file:
 		return false
-	file.store_string(JSON.stringify({"schema":1,"actor":data.actor,"items":value.items,"shoe":value.shoe,"hidden":value.hidden}))
+	file.store_string(JSON.stringify({"schema":1,"actor":data.actor,"items":value.items,"shoe":value.shoe,"hidden":value.hidden,"extras":value.get("extras",[]),"hide_hair":value.get("hide_hair",false)}))
 	file.flush()
 	var ok := file.get_error() == OK
 	file.close()
@@ -251,5 +280,5 @@ func saved_look() -> Dictionary:
 		return {}
 	if not (look.get("hidden") is int or look.get("hidden") is float):
 		return {}
-	var state := {"items":look.get("items"),"shoe":int(look.shoe),"hidden":int(look.hidden),"preset":-1}
+	var state := {"items":look.get("items"),"shoe":int(look.shoe),"hidden":int(look.hidden),"preset":-1,"extras":look.get("extras",[]),"hide_hair":look.get("hide_hair",false)}
 	return state if valid(state) else {}

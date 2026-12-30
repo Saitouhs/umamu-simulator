@@ -3,10 +3,7 @@ import json
 
 from .card import digest
 
-FORMAT = 3
-SCHOOL = "uma_school_s_modpack_kai"
-GRAFT = "saitou.v028neck.32_df4267729a"
-GENERIC = "saitou_uma_generic_neck_tongue_v028"
+FORMAT = 4
 SLOTS = ("上衣","下装","内搭上装","内搭下装","手套","连裤袜","袜子","室内鞋","室外鞋")
 DEFAULT = ("jacket","pleats","inner","liner","glove","tights","socks","indoor","loafer")
 

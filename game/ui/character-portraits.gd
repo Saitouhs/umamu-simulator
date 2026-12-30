@@ -4,6 +4,7 @@ extends Node
 # 渲染结果按模型路径与修改时间戳缓存到 user://portraits-v4。
 const Runner := preload("res://game/runner/runner.gd")
 const RunnerScene := preload("res://game/runner/runner.tscn")
+const Bindings := preload("res://game/wardrobe/bindings.gd")
 const CACHE := "user://portraits-v4"
 const SIZE := Vector2i(224, 248)
 
@@ -31,6 +32,12 @@ static func for_node(owner: Node, path: String) -> Texture2D:
 	return _fallback
 
 
+func refresh_card(path: String) -> void:
+	if _portraits.has(path):
+		_portraits.erase(path)
+	_queued.erase(path)
+
+
 func texture_for(path: String) -> Texture2D:
 	if _portraits.has(path):
 		return _portraits[path]
@@ -38,7 +45,7 @@ func texture_for(path: String) -> Texture2D:
 		_placeholder = _silhouette()
 	var texture := ImageTexture.create_from_image(_placeholder)
 	_portraits[path] = texture
-	if not path.is_empty() and DisplayServer.get_name() != "headless":
+	if (not path.is_empty() or not Bindings.lookup(Bindings.PROXY).is_empty()) and DisplayServer.get_name() != "headless":
 		_queued.append(path)
 		if not _building:
 			_building = true
@@ -48,33 +55,40 @@ func texture_for(path: String) -> Texture2D:
 
 func _build_queue() -> void:
 	var folder := ProjectSettings.globalize_path(CACHE)
+	if "--wardrobe-test" in OS.get_cmdline_user_args() and not OS.get_environment("KK_EVIDENCE").is_empty():
+		folder = OS.get_environment("KK_EVIDENCE").path_join("Portraits")
 	DirAccess.make_dir_recursive_absolute(folder)
 	while not _queued.is_empty():
 		var path: String = _queued.pop_front()
-		var version := "%s:%d" % [path, FileAccess.get_modified_time(path)]
-		var file := CACHE.path_join(version.sha256_text().left(20) + ".png")
+		var binding := Bindings.lookup(Bindings.identity(path))
+		var version := path + JSON.stringify(binding) if not binding.is_empty() else "%s:%d" % [path,FileAccess.get_modified_time(path)]
+		var file := folder.path_join(version.sha256_text().left(20) + ".png")
 		var portrait := Image.load_from_file(file) if FileAccess.file_exists(file) else null
 		if portrait == null or portrait.is_empty():
 			portrait = await _render(path)
 			if portrait != null and not portrait.is_empty():
 				portrait.save_png(file)
 		if portrait != null and not portrait.is_empty():
-			_portraits[path].set_image(portrait)
+			if _portraits.has(path):
+				_portraits[path].set_image(portrait)
 	_building = false
 
 
 func _render(path: String) -> Image:
-	if not ResourceLoader.exists(path, "PackedScene"):
-		return null
-	var status := ResourceLoader.load_threaded_request(path, "PackedScene")
-	while status == OK and ResourceLoader.load_threaded_get_status(path) == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
-		await get_tree().process_frame
-	var scene := ResourceLoader.load_threaded_get(path) as PackedScene if status == OK else load(path) as PackedScene
-	if scene == null:
-		return null
+	if Bindings.lookup(Bindings.identity(path)).is_empty():
+		if not ResourceLoader.exists(path, "PackedScene"):
+			return null
+		var status := ResourceLoader.load_threaded_request(path, "PackedScene")
+		while status == OK and ResourceLoader.load_threaded_get_status(path) == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+			await get_tree().process_frame
+		var scene := ResourceLoader.load_threaded_get(path) as PackedScene if status == OK else load(path) as PackedScene
+		if scene == null:
+			return null
 	if _studio == null:
 		_build_studio()
-	if not _model.change_character(path):
+	# Render the player proxy's own assignment, not a competition stand-in.
+	_model.kk_rival_key = Bindings.PROXY if path.is_empty() else ""
+	if not _model.change_character(path,true) or not _model.motion:
 		return null
 	_model.motion.portrait()
 	var rig := _model.motion.rig

@@ -5,7 +5,6 @@ const Actor := preload("res://game/wardrobe/actor.gd")
 const UI := preload("res://game/wardrobe/widgets.gd")
 const FittingPanel := preload("res://game/wardrobe/slots/panel.gd")
 const Library := preload("res://game/wardrobe/slots/library.gd")
-const LEGACY_CARD := "UserData/chara/female/LOCAL_Koikatu_F_20261219141207208_UMA 1003_09_h00.png"
 const SETTINGS := "user://kk-wardrobe-source.json"
 
 var actor: Actor
@@ -19,11 +18,12 @@ var _card_button: Button
 var _tool_dialog := FileDialog.new()
 var _tool_button: Button
 var _tool_home := ""
-var _legacy := false
-var _extra := CheckBox.new()
+var _binding: Dictionary = {}
+var _source_location: Dictionary = {}
 var _image := TextureRect.new()
 var _status := Label.new()
 var _details := TextEdit.new()
+var _exit_seen := -1
 var _indexing := false
 var _queue_card := false
 var _progress := ProgressBar.new()
@@ -45,7 +45,7 @@ var _previous_focus: Control
 var _overlay := false
 var _closed := false
 
-static func show_over(parent: Node, active: Actor, apply: Callable) -> void:
+static func show_over(parent: Node, active: Actor, apply: Callable, context := {}) -> ColorRect:
 	var layer := CanvasLayer.new()
 	layer.name = "LocalWardrobe"
 	layer.layer = 60
@@ -55,7 +55,13 @@ static func show_over(parent: Node, active: Actor, apply: Callable) -> void:
 	room.name = "Wardrobe"
 	room.apply_to_runner = apply
 	room.actor = active
+	room._binding = context
 	layer.add_child(room)
+	return room
+
+
+func source_descriptor() -> Dictionary:
+	return _source_location.duplicate(true)
 
 
 static func _option(name: String, fallback := "") -> String:
@@ -91,25 +97,24 @@ func _ready() -> void:
 	if home.is_empty():
 		home = bundled if FileAccess.file_exists(bundled.path_join("Runtime/pythonw.exe")) else str(config.get("tool",bundled))
 	_tool_home = home.simplify_path()
-	_legacy = "--kk-legacy" in OS.get_cmdline_user_args()
 	_cache_dir = _tool_home.path_join("Data")
-	if _legacy:
-		var data := OS.get_environment("KK_WARDROBE_DATA")
-		if data.is_empty():
-			data = bundled.path_join("LocalData")
-		_cache_dir = data.path_join("KKCard1003")
 	var root := _option("--kk-root", str(config.get("root", OS.get_environment("KK_ROOT"))))
 	var offline := _option("--kk-package")
 	_folder.text = root
 	_card.text = _option("--kk-card", str(config.get("card","")))
-	if _legacy:
-		_card.text = root.path_join(LEGACY_CARD)
-	_extra.button_pressed = config.get("extra", true) and "--card-only" not in OS.get_cmdline_user_args()
 	_package_path = offline if not offline.is_empty() else str(config.get("package", ""))
+	if not _binding.is_empty():
+		_source_location = _binding.get("source",{})
+		_folder.text = str(_source_location.get("root",""))
+		if _folder.text.is_empty():
+			_folder.text = root
+		_card.text = str(_source_location.get("card",""))
+		if not str(_binding.get("package","")).is_empty():
+			_package_path = _binding.package
 	_build_form()
 	if actor:
 		_present(actor)
-	elif "--kk-select" in OS.get_cmdline_user_args():
+	elif not _binding.is_empty() or "--kk-select" in OS.get_cmdline_user_args():
 		_thumbnail()
 	elif not offline.is_empty():
 		_open_package(offline)
@@ -125,9 +130,12 @@ func _build_form() -> void:
 	var sheet := UI.card(_form, UI.WHITE, 25, false, 17)
 	sheet.custom_minimum_size.x = 798
 	var title := UI.row(sheet, 10)
-	UI.text(title, "选择 KK 角色卡", 24, UI.INK, true)
+	var heading := "选择 KK 角色卡" if _binding.is_empty() else "分配给  ·  "+str(_binding.target)
+	var title_label := UI.text(title, heading, 24, UI.INK, true)
+	title_label.clip_text = true
+	title_label.custom_minimum_size.x = 410
 	UI.stretch(title)
-	UI.text(title, "本机转换    /    7 套原卡搭配", 15, UI.GREY, true)
+	UI.text(title, "本机转换    /    自动识别原卡搭配", 15, UI.GREY, true)
 	var sides := UI.row(sheet, 22)
 	var picture := UI.card(sides, Color("eff7fd"), 6, false, 0)
 	_image.custom_minimum_size = Vector2(164, 229)
@@ -140,7 +148,7 @@ func _build_form() -> void:
 	UI.text(form, "KK 安装目录  ·  含 abdata 和 mods", 17, UI.INK)
 	var line := UI.row(form, 8)
 	_folder.placeholder_text = "选择 Koikatu 安装根目录"
-	_folder.text_submitted.connect(func(_text: String): _import(not _legacy and _card.text.is_empty()))
+	_folder.text_submitted.connect(func(_text: String): _import(_card.text.is_empty()))
 	_folder.text_changed.connect(func(_text: String):
 		_progress.value = 0
 		_details.hide()
@@ -161,12 +169,7 @@ func _build_form() -> void:
 	_card_button = UI.button(where, "选卡…", _choose_card, UI.Tone.SOFT)
 	_card_button.custom_minimum_size.x = 96
 	_tool_button = UI.button(form, "定位已解压的便携转换器…", _choose_tool, UI.Tone.SOFT)
-	_tool_button.visible = not _legacy and not _has_tool()
-	_extra.visible = _legacy
-	_extra.text = "合并本机已转换的额外衣物"
-	for state in ["font_color", "font_pressed_color", "font_hover_color", "font_hover_pressed_color"]:
-		_extra.add_theme_color_override(state, UI.INK)
-	form.add_child(_extra)
+	_tool_button.visible = not _has_tool()
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.custom_minimum_size = Vector2(480, 50)
 	_status.text = "选择安装目录后会自动建立本机原版库。每次读卡都会检查这套 KK 的 MOD。"
@@ -198,9 +201,7 @@ func _build_form() -> void:
 	_picker.title = "选择 Koikatu 安装根目录"
 	_picker.dir_selected.connect(func(path: String):
 		_folder.text = path
-		if _legacy:
-			_card.text = path.path_join(LEGACY_CARD)
-		elif _has_tool():
+		if _has_tool():
 			_import(true)
 		_thumbnail())
 	add_child(_picker)
@@ -269,33 +270,41 @@ func _thumbnail() -> void:
 		box.tooltip_text = box.text
 		if not box.has_focus():
 			box.caret_column = box.text.length()
-	_image.texture = null
-	var path := _file_path()
+	_image.texture = thumbnail(_file_path())
+
+
+static func thumbnail(path: String, expected_sha := "") -> Texture2D:
+	path = path.replace("\\","/")
 	if not path.is_absolute_path() or path.begins_with("//") or path.get_extension().to_lower()!="png":
-		return
+		return null
 	if FileAccess.file_exists(path):
 		var file := FileAccess.open(path,FileAccess.READ)
-		if not file or file.get_length()>16777216 or file.get_length()<128:
-			return
+		if not file or file.get_length()>67108864 or file.get_length()<128:
+			return null
 		# Limit PNG dimensions before decoding a user-selected thumbnail.
 		file.big_endian = true
 		file.seek(16)
 		if file.get_32()>4096 or file.get_32()>4096:
-			return
+			return null
 		file.seek(0)
+		var bytes := file.get_buffer(file.get_length())
+		if not expected_sha.is_empty():
+			var hash := HashingContext.new()
+			if hash.start(HashingContext.HASH_SHA256)!=OK or hash.update(bytes)!=OK or hash.finish().hex_encode()!=expected_sha:
+				return null
 		var picture := Image.new()
-		if picture.load_png_from_buffer(file.get_buffer(file.get_length())) == OK:
-			_image.texture = ImageTexture.create_from_image(picture)
+		if picture.load_png_from_buffer(bytes) == OK:
+			return ImageTexture.create_from_image(picture)
+	return null
 
 
 func _busy(value: bool) -> void:
 	var lock_card := value and (not _indexing or _queue_card)
 	_start.disabled = lock_card
 	_browse.disabled = value
-	_extra.disabled = value
-	_card_button.disabled = lock_card or _legacy
+	_card_button.disabled = lock_card
 	_tool_button.disabled = value
-	_card.editable = not lock_card and not _legacy
+	_card.editable = not lock_card
 	_back.disabled = value
 	_folder.editable = not value
 	_offline.disabled = value or _package_path.is_empty() or not FileAccess.file_exists(
@@ -335,21 +344,12 @@ func _import(index_only := false) -> void:
 	var python := _tool_home.path_join("Runtime/pythonw.exe")
 	var flags := PackedStringArray(["-I","-B","-X","utf8","-m","portable","--ticket",_ticket,
 			"--kk-root",_path(),"--data",_cache_dir])
-	_indexing = index_only and not _legacy
+	_indexing = index_only
 	if _indexing:
 		flags.append("--index-only")
 	else:
 		flags.append_array(PackedStringArray(["--card",_file_path()]))
-	if _legacy:
-		python = OS.get_environment("KK_PYTHON")
-		var script := ProjectSettings.globalize_path("res://tools/kk_wardrobe/read_card.py")
-		if not FileAccess.file_exists(python) or not FileAccess.file_exists(script):
-			_error("旧版开发流程需要显式配置 KK_PYTHON。")
-			return
-		flags = PackedStringArray(["-B","-X","utf8",script,"--ticket",_ticket,"--kk-root",_path()])
-		if not _extra.button_pressed:
-			flags.append("--card-only")
-	elif not _has_tool():
+	if not _has_tool():
 		_tool_button.show()
 		_error("请定位便携转换器目录，或打开上次生成的缓存。")
 		return
@@ -357,6 +357,7 @@ func _import(index_only := false) -> void:
 		if flag in OS.get_cmdline_user_args():
 			flags.append(flag)
 	_started = Time.get_ticks_msec()
+	_exit_seen = -1
 	_pid = OS.create_process(python, flags, false)
 	if _pid <= 0:
 		_error("无法启动本机读卡工具。")
@@ -398,8 +399,11 @@ func _process(delta: float) -> void:
 			_pid = -1
 			_open_package(_cache_dir.path_join("Packages").path_join(id), status)
 			return
-	if not OS.is_process_running(_pid) and Time.get_ticks_msec() - _started > 1500:
-		_error("读卡工具已退出。请检查便携包是否解压完整、Data 目录是否可写。")
+	if not OS.is_process_running(_pid):
+		if _exit_seen < 0:
+			_exit_seen = Time.get_ticks_msec()
+		elif Time.get_ticks_msec() - _exit_seen > 900:
+			_error("读卡工具已退出。请检查便携包是否解压完整、Data 目录是否可写。")
 
 
 func _open_package(path: String, status: Dictionary = {}) -> void:
@@ -410,13 +414,21 @@ func _open_package(path: String, status: Dictionary = {}) -> void:
 	if not _present(next):
 		return
 	_package_path = path
+	var original := _file_path()
+	if status.is_empty():
+		# An offline package need not belong to the file shown on the form.
+		# Preserve the installation for the next import, never a stale portrait.
+		if not original.is_absolute_path() or original.begins_with("//") or not FileAccess.file_exists(original) \
+				or FileAccess.get_sha256(original)!=str(next.slots.data.card.get("sha256","")):
+			original = ""
+	_source_location = {"root":_path(),"card":original}
 	if not _overlay:
-		get_window().title = str(next.slots.data.actor).get_slice("_",0) + "  ·  KK 试衣间"
+		get_window().title = str(next.slots.data.card.get("label",next.slots.data.actor)) + "  ·  KK 试衣间"
 	_busy(false)
 	if not status.is_empty():
 		var file := FileAccess.open(_settings_path(), FileAccess.WRITE)
 		if file:
-			file.store_string(JSON.stringify({"root":_path(), "tool":_tool_home, "card":_file_path(), "extra":_extra.button_pressed, "package":path}))
+			file.store_string(JSON.stringify({"root":_path(), "tool":_tool_home, "card":_file_path(), "package":path}))
 			file.close()
 	print("KK_WARDROBE_READY cache=", status.get("cache", "offline"), " count=", actor.slots.data.items.size(), " actor=", actor.slots.data.actor, " pid=", OS.get_process_id())
 
@@ -426,6 +438,7 @@ func _present(next: Actor) -> bool:
 	preview.name = "FittingRoom"
 	preview.actor = next
 	preview.in_game = _overlay
+	preview.binding_label = str(_binding.get("target",""))
 	preview.accepted.connect(_accept)
 	preview.cancelled.connect(_close)
 	preview.choose_source.connect(_source)

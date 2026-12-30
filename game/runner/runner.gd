@@ -28,6 +28,7 @@ const STUCK_DELAY := 1.0
 const OVERLAP_INSET := 0.04
 const ESCAPE_DISTANCE := 0.18
 const FALL_LIMIT := -15.0
+const CardBindings := preload("res://game/wardrobe/bindings.gd")
 const KK_CHARACTER := "local://wardrobe/active-card"
 const DEFAULT_CHARACTER := RunnerPose.RunnerClip.DEFAULT_CHARACTER
 
@@ -57,6 +58,10 @@ var motion: RunnerPose
 var active_character_path := ""
 var _character_model: Node3D
 var _kk_actor: RefCounted
+var kk_resident_id := ""
+var kk_rival_key := ""
+var _kk_original := ""
+var kk_binding := ""
 var control := Locomotion.new()
 var race := Race.new()
 var competition := false
@@ -99,7 +104,7 @@ func _ready() -> void:
 	clearance_query.collision_mask = collision_mask
 	clearance_query.exclude = [get_rid()]
 	_reset_stance()
-	if character_path == DEFAULT_CHARACTER and not ResourceLoader.exists(DEFAULT_CHARACTER, "PackedScene"):
+	if character_path == DEFAULT_CHARACTER and CardBindings.lookup(binding_key(character_path)).is_empty() and not ResourceLoader.exists(DEFAULT_CHARACTER, "PackedScene"):
 		character_path = ""
 		var files := ResourceLoader.list_directory(RunnerPose.RunnerClip.CHARACTERS_DIR)
 		files.sort()
@@ -109,8 +114,8 @@ func _ready() -> void:
 				if ResourceLoader.exists(candidate, "PackedScene"):
 					character_path = candidate
 					break
-	if not character_path.is_empty() and ResourceLoader.exists(character_path, "PackedScene"):
-		change_character(character_path)
+	if not character_path.is_empty() or not computer_controlled:
+		change_character(character_path, true)
 	if not computer_controlled:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	else:
@@ -118,9 +123,29 @@ func _ready() -> void:
 
 
 # 动态切换显示角色模型（支持空路径回退到内置胶囊代理）并绑定骨架姿态求解器
-func change_character(path: String) -> bool:
-	if path == active_character_path:
+func roster_path() -> String:
+	return _kk_original if active_character_path == KK_CHARACTER else active_character_path
+
+
+func binding_key(path: String) -> String:
+	if not kk_rival_key.is_empty() and not CardBindings.lookup(kk_rival_key).is_empty():
+		return kk_rival_key
+	if path.is_empty() and computer_controlled:
+		return ""
+	return CardBindings.target(path,kk_resident_id)
+
+
+func change_character(path: String, refresh := false) -> bool:
+	if path == active_character_path and not refresh:
 		return true
+	var target := binding_key(path)
+	if not target.is_empty() and not CardBindings.lookup(target).is_empty():
+		var actor := CardBindings.restore(target)
+		if actor and _install_card(actor,actor.slots.current,path,target):
+			return true
+		push_warning("KK card unavailable for " + target + ". Keeping the original roster identity.")
+		if refresh and path == active_character_path and _kk_actor:
+			return false
 	var model: Node3D
 	if not path.is_empty():
 		if not ResourceLoader.exists(path, "PackedScene"):
@@ -136,10 +161,12 @@ func change_character(path: String) -> bool:
 	if not _replace_model(model, path):
 		return false
 	_kk_actor = null
+	kk_binding = ""
+	_kk_original = path
 	return true
 
 
-func _replace_model(model: Node3D, path: String) -> bool:
+func _replace_model(model: Node3D, path: String, kk := false) -> bool:
 	var driver: RunnerPose
 	if model:
 		facing.add_child(model)
@@ -149,7 +176,7 @@ func _replace_model(model: Node3D, path: String) -> bool:
 			animation.active = false
 		var skeletons := model.find_children("*", "Skeleton3D", true, false)
 		driver = RunnerPose.new()
-		var clip_path := "" if path == KK_CHARACTER else path
+		var clip_path := "" if kk else path
 		if skeletons.is_empty() or not driver.bind(skeletons[0] as Skeleton3D, facing, model, clip_path):
 			facing.remove_child(model)
 			model.queue_free()
@@ -171,25 +198,39 @@ func _replace_model(model: Node3D, path: String) -> bool:
 	return true
 
 
-# Keep the optional wardrobe out of the normal roster and race session.
+# Ctrl+J is temporary. Ctrl+K stores appearances separately from game identity.
 func _equip_kk(actor: RefCounted, draft: Dictionary) -> bool:
 	if competition or computer_controlled or movement_locked or not actor.slots.valid(draft):
 		return false
 	if actor == _kk_actor and _character_model != null:
 		return _character_model.get_meta(&"kk_slots").commit(draft)
+	return _install_card(actor,draft,KK_CHARACTER,"")
+
+
+func _install_card(actor: RefCounted, draft: Dictionary, path: String, key: String) -> bool:
+	if actor == _kk_actor and _character_model != null and active_character_path==path:
+		return _character_model.get_meta(&"kk_slots").commit(draft)
 	var original: Dictionary = actor.slots.current
 	actor.slots.current = draft.duplicate(true)
 	var model: Node3D = actor.instantiate(true)
-	if not model or not _replace_model(model, KK_CHARACTER):
+	var original_path := roster_path()
+	if not model or not _replace_model(model, path, true):
 		actor.slots.current = original
 		return false
 	_kk_actor = actor
+	_kk_original = original_path if path==KK_CHARACTER else path
+	kk_binding = key
 	return true
 
 
 func _wardrobe_key(event: InputEventKey) -> bool:
 	if not event.pressed or event.echo or competition or computer_controlled or movement_locked:
 		return false
+	if event.ctrl_pressed and event.physical_keycode == KEY_K:
+		mouse_motion = Vector2.ZERO
+		var chooser := load("res://game/wardrobe/cast-menu.gd") as GDScript
+		chooser.open(self)
+		return true
 	if event.ctrl_pressed and event.physical_keycode == KEY_J:
 		mouse_motion = Vector2.ZERO
 		var room := load("res://game/wardrobe/room.gd") as GDScript

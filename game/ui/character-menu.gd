@@ -48,6 +48,22 @@ func _ready() -> void:
 	_choices.item_activated.connect(_choose)
 	_switch.pressed.connect(_confirm)
 	%Cancel.pressed.connect(_close)
+	if runner:
+		var cast := Button.new()
+		cast.name = "CardBindings"
+		cast.text = "角色与 NPC  ·  Ctrl+K"
+		cast.custom_minimum_size = Vector2(208,42)
+		cast.pressed.connect(_manage_cards)
+		%Cancel.get_parent().add_child(cast)
+		%Cancel.get_parent().move_child(cast,0)
+
+
+func _manage_cards() -> void:
+	if not runner or runner.competition or runner.movement_locked:
+		return
+	_close()
+	var chooser := load("res://game/wardrobe/cast-menu.gd") as GDScript
+	chooser.open(runner)
 
 
 func _input(event: InputEvent) -> void:
@@ -81,7 +97,7 @@ func open(current_path: String) -> void:
 	_add_choice("")
 	if _initial_path == Runner.KK_CHARACTER:
 		_show_status("本地 KK 角色卡     /     Ctrl + J")
-	elif _choices.item_count == 1:
+	elif _choices.item_count == 1 and Runner.CardBindings.lookup(Runner.CardBindings.PROXY).is_empty():
 		_show_status("No local character models installed.")
 	else:
 		_show_status("")

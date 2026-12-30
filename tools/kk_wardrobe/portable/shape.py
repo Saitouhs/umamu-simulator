@@ -58,8 +58,9 @@ def signed(angle):
     return (angle+180.)%360.-180.
 
 
-def read_channels(tracks, sliders, last_changed=None):
-    require(len(sliders)==44 and all(0.<=v<=1. for v in sliders), "需要 44 项有效体型")
+def read_channels(tracks, sliders, last_changed=None, *, extended=False):
+    lo,hi=(-3.,4.) if extended else (0.,1.)
+    require(len(sliders)==44 and all(lo<=v<=hi for v in sliders), "需要 44 项有效体型")
     output = {}
     for label,columns in tracks.items():
         row = list(ZERO)
@@ -68,7 +69,7 @@ def read_channels(tracks, sliders, last_changed=None):
             control = last_changed if last_changed in owners else owners[-1]
             col = int(col)
             step = sliders[control]*(len(keys)-1)
-            j = min(len(keys)-2,int(step))
+            j = max(0,min(len(keys)-2,int(step)))
             delta = keys[j+1]-keys[j]
             if 3<=col<=5:
                 delta = signed(delta)
@@ -88,7 +89,7 @@ def rotation(rx=0., ry=0., rz=0.):
 
 def deform(transforms, tracks, values, last_changed=None):
     """Map the selected high-resolution fit channels onto the local KK skeleton."""
-    a = read_channels(tracks,values,last_changed)
+    a = read_channels(tracks,values,last_changed,extended=any(v<0. or v>1. for v in values))
     local = {k:list(v) for k,v in transforms.items()}
 
     def set_bone(name, scale=None, angles=None, x=None,y=None,z=None):
@@ -198,14 +199,26 @@ def deform(transforms, tracks, values, last_changed=None):
     return local
 
 
-def solve(skeleton, values):
+def solve(skeleton, values, info=None, normal_world=None):
     try:
         names = skeleton["kk_names"]
         tuned = deform(dict(zip(names,skeleton["local"])),skeleton["tracks"],values)
+        if info:
+            from .extensions import adjust
+            adjust(info,zip(names,skeleton["local"]),tuned)
         result = []
+        collapsed = [n for n in names if 0. in tuned[n][7:]]
+        if info and collapsed:
+            info["collapsed_bones"] = collapsed
         for name,parent in zip(names,skeleton["parents"],strict=True):
             require(-1<=parent<len(result),"KK 骨架父节点错误")
-            result.append(multiply(IDENTITY if parent<0 else result[parent],matrix(tuned[name])))
+            trs = tuned[name]
+            result.append(multiply(IDENTITY if parent<0 else result[parent],matrix(trs)))
+            if collapsed and normal_world is not None:
+                # A card can intentionally squash a joint to zero. Its vertices
+                # stay collapsed. Restore only the missing direction for shading.
+                axes = (*trs[:7],*(v if v else 1. for v in trs[7:]))
+                normal_world.append(multiply(IDENTITY if parent<0 else normal_world[parent],matrix(axes)))
         return result
     except (IndexError,KeyError,ZeroDivisionError,ValueError,OverflowError,struct.error) as exc:
         raise Invalid("本机 KK 骨架或体型曲线与已适配版本不一致："+str(exc)) from exc

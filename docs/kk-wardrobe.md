@@ -1,69 +1,81 @@
-# 本地 KK 试衣间
+# KK 角色卡、换装和本地角色绑定
 
-在 Windows x64 上，从本机 Koikatu 安装、原始 KK 女性角色卡和对应 zipmod 生成 Godot 换装包。工具只读游戏资源，不启动 KK，不写入原卡、MOD 或安装目录。原有地图、角色名单和游戏存档格式保持不变。
+Windows x64 下，选择本机 Koikatu 根目录和原始角色卡 PNG，即可按卡内的搭配、体型和本机资源生成 Godot 角色。运行时按角色身份与卡内容分别管理，原角色的运动逻辑、比赛能力、菜单名称和游戏存档格式保持不变。
 
-## 直接使用
+## 在校园给角色换卡
 
-1. 选择一个可写目录，完整解压 `KK-Wardrobe-Viewer.zip` 或 `KK-Converter.zip`。两者选其一即可。前者内含 Godot 4.7.2 试衣间，后者只输出资源。
-2. 双击 `KK衣柜.exe`，选择含 `abdata` 的 Koikatu 安装根目录。工具自动在自己的 `Data` 目录建库。等候期间可以选择原卡 PNG，或把安装目录和原卡拖进窗口。截图、缩略图和重新导出的 PNG 可能丢失卡片数据。
-3. 点击「转换并试穿」或「开始转换」。生成结果在 `Data/Packages/<编号>/`。迁移结果时保留整个目录，包括 `receipt.json`、`head.json`、`heads/` 和 `slots/`。
+1. 准备匹配本分支的便携转换器，完整解压到 KK 目录和源码仓库之外的可写位置。预览版也可以充当转换器。开发者可按下文从源码构建。
+2. 在校园自由活动时按 **Ctrl+K**，或按 **Tab** 再点「角色与 NPC」。可按名称搜索，筛选可选角色、校园 NPC、比赛对手或已绑定的对象。
+3. 选中目标后点「选择 KK 角色卡」。如未自动找到工具，定位到含 `Runtime` 的解压目录。选择含 `abdata` 的 KK 根目录，再选择原始男卡或女卡 PNG。首次自动建库。
+4. 在试衣间核对人物和搭配，点击「确认绑定」。「资源来源」会列出本次转换使用的头部、身体、MOD 标识、版本及近似项，可以选中复制。清单中按 **Esc** 返回换装，换装页按 **Esc** 放弃本次试穿。已绑定的对象可再次打开试衣间换卡或调整搭配。
+5. 使用「切换操控」或 Tab 选择可用角色。解除绑定和移除本地角色要点两次确认。原卡、MOD 和转换包保留在原处。
 
-两版自带隔离的 CPython 3.13 x64、msgpack 和 lz4。需要本机 KK 原版数据和对应的原始 zipmod，无需系统 Python、Unity 工程、旧库或联网。请解压到 KK 目录以外。单独的 MOD 文件夹无法提供原版数据。
+| 对象 | 绑定的作用 |
+| --- | --- |
+| 默认玩家 | 替换默认模型，保留其他可选角色。 |
+| 原有可选角色 | 保留原身份与能力。角色档案有记录但缺少可选 GLB 时，绑定后可直接选择。 |
+| 新增角色 | 创建有独立标识的本地可选角色。删除时一并移除该角色的校园及比赛覆盖项。 |
+| 校园 NPC | 独立指定后优先使用该卡。解除后恢复对应角色的外观。远处 NPC 在下一次进入加载范围时更新。 |
+| 新增 NPC | 新建校园访客，仅出现在校园居民中。 |
+| 比赛对手 | 给指定参赛者或学院选手的比赛身份单独选卡。出现时使用该外观，保留跑法和能力。 |
 
-### 已验证的资源组合
+没有单独覆盖的同名 NPC 和比赛选手可继承角色外观。每个实例独立持有骨架和服装状态，同一张卡可绑定多个对象。角色卡上的姓名只用于显示。卡片同名、改名或两边鞋子使用相同物品编号，都不会把角色绑定合并。比赛和输入锁定期间不能打开管理菜单。绑定只保存在本机。
 
-| 角色 | 头部 GUID 与版本 | 身体与额外服装 | 首套校内搭配 |
-| --- | --- | --- | --- |
-| 1003_09_h00 | `saitou.umapair.collection.1003.28bd5b95513e.native0_48_0` 0.48.0 | `saitou.v028neck.32_df4267729a` 1.0.0 及 `uma_school_s_modpack_kai` 1.0 | 特雷森连衣式校服，原始编号 77302102 |
-| 1019_09_h00 | `saitou.umapair.collection.1019.c82161760353.native0_50_0` 0.50.0 | 通用身体随头部包提供 | KK 原版校服外套和红格裙，编号 2、4 |
+## 独立试衣间和服装
 
-按卡片内部记录读取搭配，封面仅供识别。头、头发、双眼、身体和 MOD 校服从匹配的本机资源读取。检查 GUID、版本、原包 SHA-256 和表内编号。同版本重新打包也会触发错误。首次适配限定以上头部、身体和已收录的衣物及其配色。暂不覆盖其他头部版本、KKS、坐标卡、饰品、插件专有效果、超限体型和任意 zipmod。不会运行 MOD 里的脚本。
+在解压目录双击 `KK衣柜.exe`。轻量版生成资源目录，带预览版可直接试穿。预览版不含校园或比赛。两版均包含隔离的 CPython 3.13 x64、msgpack 和 lz4。无需系统 Python、Unity、运行中的 KK、预建库或联网。
 
-读取本机 `oo_base` 骨架、`cf_anmShapeBody` 动画曲线和 `cf_custombody` 通道映射，按卡片的 44 项身体参数计算变形。头部独立挂接。九个插槽共用当前角色的一具身体和一套骨架，可单独换件、显隐。连衣装覆盖下装，切回分体后恢复原选择。室内鞋和室外鞋二选一。每张卡有 7 套原卡搭配和 1 套 KK 默认校服。
+- **Ctrl+J** 在游戏中临时试穿。需要跨启动保存角色绑定时使用 **Ctrl+K**。
+- **J / Shift+J** 切换下一套或上一套，**0** 恢复 KK 默认校服，**F5** 重载已校验的头部。
+- 试衣间用拖动、滚轮、双击控制旋转、缩放和复位。可预览站立、步行和跑步。
+- 上衣、下装、内搭上下装、手套、连裤袜、袜子、室内鞋、室外鞋九个槽位可以分别选择和显隐。连衣装临时覆盖下装，换回分体可恢复。两种鞋二选一。隐藏外衣时保留运动打底。
+- 初始搭配按原卡选中的坐标和穿着状态加载。独立试衣间的书签按卡片摘要保存，角色绑定另存一份搭配。更换原卡前可返回试衣间取消。
 
-首次建库解析所选安装的原版服装、拆分部件、纹样和校徽清单。本机验收的两套 KK 都有 379 条服装和拆分部件记录，目前有 16 件原版衣物已适配。1003 另从 MOD 加载一件特雷森校服。识别清单记录不代表能转换其中所有衣物。颜色来自本机原版预设及原卡，使用系统 Direct3D 11 离屏处理。无合适显卡时尝试 WARP 软件渲染，颜色可能略有差异。
+## 资源与限制
 
-缺少 MOD 会列出实际检查目录、名称、GUID、所需版本和原因。工具区分未安装、版本不符和同版本原包内容不符。将匹配的原始包放入所选安装的 `mods` 或其子目录后重试。失败不会用其他安装或先前角色的缓存顶替。
+- 输入是原始 Koikatu 角色卡。封面只用于识别，普通 PNG、截图、KKS 和单独的服装卡没有所需的 KK 数据布局。支持男卡和女卡、1 至 32 套搭配，每套最多解析 256 个饰品槽。原生卡可无 `KKEx` 或 MOD。
+- 自动从所选 KK 的原版清单、预设、`oo_base` 和形变曲线建立本地库。默认衣柜的常用衣物与原卡引用的物品分开，其他部件按当前卡从原版清单或 zipmod 读取。
+- 默认只查找该安装的 `mods` 及其子目录。按 Sideloader 的 GUID、类别、原始编号、搭配、具体槽位和可用版本定位资源。卡内声明版本时要求一致，未声明时优先尝试能提供所需编号的较新版本。只在来源唯一时自动补充其他包提供的共享资源。每个被使用的包都计算 SHA-256，用于缓存和复核。改名不影响匹配，同版本重新压包会触发新转换。
+- 若旧编号已经迁移，先找原包的原编号。找不到时，按本机清单中明确给出的同类别编号迁移或整包迁移（`MigrateAll`）解析。要求特定版本的引用不会改用其他包。转换记录同时保留原字段、迁移规则的来源和实际供应包。Godot 载入头部时按迁移后的供应包校验，原卡的引用保持不变。迁移冲突、循环及只声明移除的规则不会被用来猜测资源。
+- 旧卡有时在原版和 MOD 中都找不到身份标记。对于原版清单以外、没有 GUID 的稳定编号，工具按需检索该安装中的物品清单。只有一个包提供相同类别和编号时使用它，并提示这种推断。多个包同时匹配会列出候选包。可在 KK 中重新选定并另存带 Sideloader 信息的副本。已有原卡不变。
+- 未安装、版本不符、清单缺项或冲突会列出原因和对应 GUID。缺少已声明的 MOD 时不使用另一套安装或旧包替代。仅写入临时编号且没有 GUID 的旧卡，个别妆容、饰品或图案可能略过，转换提示和 `receipt.json` 记录近似项。缺少必要资源时请安装对应 MOD 或在 KK 中核对后另存。
+- 读取 44 项身体参数和原版头部的 52 项脸部参数。自带成品头的 MOD 保留其预制体。读取原卡的头发、肤色、眼睛、衣物、常见饰品、MoreAccessories 和部分 KSOX 贴图。头部通过 `head.json` 独立挂接。只读解析资源，绝不执行 MOD 脚本。
+- 支持部分常用扩展的静态外观数据。ABMX 在原版曲线之后按骨名应用缩放、长度、位置及旋转。骨骼轴缩放为零时，几何保持收缩，只对法线保留有效方向。不同搭配的身体骨骼修正以卡片当前搭配为准，身体和衣物共用它。KSOX 处理常见皮肤、眉眼覆盖层。KCOX 的 PNG 叠加层、替换图及身体、内衫遮罩按各套搭配读取。MaterialEditor 按对象、搭配、槽和材质名匹配支持的主贴图。部分发饰跟随发色和发长。
+- 这些插件的脚本、运行期动画、材质参数和物理效果不会在 Godot 运行。转换记录中的 `info.extensions` 列出匹配的修正数量和未命中的 ABMX 骨骼。试衣间可悬停查看转换提示。成功读卡只说明对应资源通过检查且能够加载，外观仍需单独核对。
+- 支持常见 KK Unity 5.6 预制体、Unity 2017.4 的独立贴图包，以及 zipmod 的独立 PNG。没有完整复刻 KK 的镜头、光照、动态骨骼、所有表情、半脱衣状态、全部材质插件或任意自定义网格格式。个别服装会有穿插，部分动态挂点按绑定姿势或下垂近似。显卡不支持 D3D11 时可用 Windows WARP。
+- 绑定可以重复使用已转换的包。更改原卡或 MOD 后，在对应绑定中重新读卡。仅修改本机资源不会在游戏启动时强制覆盖已确认的搭配。如果原 PNG 已被替换或移动，绑定列表会隐藏旧记录的缩略图并提示重新选卡。
 
-### 操作与存储
+## 缓存和本地记录
 
-- 「更换卡片」可在当前窗口换卡。J 和 Shift+J 循环预设，0 恢复默认校服。鼠标拖动转身，滚轮缩放，双击复位。可以预览站立、步行和跑步。
-- 每张卡独立保存搭配，书签按卡片摘要区分。游戏里按 Ctrl+J 暂停并打开试衣间，应用后保留当前位置，Esc 放弃草稿。Tab 可切回原角色，F5 可重载当前已核验的头部。比赛、电脑控制和锁定期间不接管输入。
-- `Data/Libraries/kk-<编号>/` 按本机安装路径隔离，含 `index.json` 和 `wardrobe.kkdb`。原版清单增减、源文件标识、大小或时间戳变化、程序更新和库损坏会触发重建。显示的记录数随安装内容变化。如果替换文件时保留了全部元数据，可用 `--reindex` 强制重新提取。
-- `Data/Index` 保存本地查找提示。每次重核原卡和当前目录中匹配 MOD 的内容，使用缓存前校验角色包文件。损坏时生成新包，保留旧包。进度和错误明细存放在 `Data/Status`，最近成功使用的路径在 `Data/last.json`。试衣间设置与搭配在 Godot 用户目录。
-- 建库和读卡生成的 `Data` 含个人路径及本机游戏资源，保留在本机。源码、构建和原版库的生命周期彼此独立。
+| 目录或文件 | 用途 |
+| --- | --- |
+| `Data/Libraries/kk-<id>/` | 按安装隔离的 `wardrobe.kkdb` 和 `index.json`。首次自动建立。 |
+| `Data/Index` | 本机 MOD 清单提示和包索引。命中时仍核对原卡、已用 MOD 摘要、原版资源标识和输出文件。 |
+| `Data/Packages/<id>/` | 独立角色包，迁移时需完整保留 `receipt.json`、`head.json`、`heads/` 和 `slots/`。 |
+| `Data/Status`、`Data/last.json` | 转换进度、错误及桌面工具最近使用的路径。 |
+| `user://kk-cast-v1.json` | 模拟器的本地角色和 NPC 绑定。原始路径供再次选卡使用，包被移动时须恢复路径或重新绑定。 |
+| `user://kk-wardrobe-source.json` | Godot 最近一次成功读卡的来源和工具目录。 |
 
-## 源码工程接入
+`Data` 含个人路径和本机游戏资源，不要纳入源码或发布包。索引依据文件大小、修改和创建时间、文件标识判断是否重读清单。替换源文件后若保留了全部元数据，可用 `--reindex` 强制重建。损坏的角色包会另建新包。程序不读取旧的 `stock.kkd`。
 
-在仓库根目录使用现有的 Godot 4.7.2。将 `GODOT` 设为本机可执行文件。将 `KK_WARDROBE_HOME` 设为含 `KK衣柜.exe` 和 `Runtime` 的解压目录，或用 `--kk-tool` 指定。也可在试衣间点击「定位已解压的便携转换器」。打开已转换资源包时可以省略转换器。
+## 源码接入和构建
+
+仓库根目录使用已有 Godot 4.7.2 工程。将 `GODOT` 设为 Godot 可执行文件，将 `KK_WARDROBE_HOME` 指向含 `Runtime` 的便携目录。也可传 `--kk-tool` 或使用界面上的定位按钮。
 
 ```powershell
+& $env:GODOT --path . res://game/campus/campus-walk.tscn -- "--kk-tool=$env:KK_WARDROBE_HOME"
 tools\kk_wardrobe\start.cmd --kk-select "--kk-tool=$env:KK_WARDROBE_HOME"
-tools\kk_wardrobe\start.cmd "--kk-root=$env:KK_ROOT" "--kk-card=$env:KK_CARD"
 tools\kk_wardrobe\start.cmd "--kk-package=$env:KK_PACKAGE"
 ```
 
-在解压目录中可直接使用命令行。`--index-only` 仅建库，正常读卡时会自动完成这一步。`--mods` 可随 `--kk-root` 显式选择另一份独立的 MOD 目录，默认只检查所选安装的 `mods`。`--reindex` 强制重建原版库并重查 MOD，`--rebuild` 新建角色包，`--audit` 输出 Python 环境记录，`--software` 强制软件渲染。读卡成功时最后一个 JSON 事件为 `ready`，其中 `path` 是角色包路径，`library.cache` 和 `cache` 分别表示原版库和角色包是否复用。缺件时返回退出码 2 和 `code=missing_mods`，`missing` 数组列出每个问题。
+在便携目录使用命令行时，`--index-only` 只建库，`--rebuild` 忽略已有角色包，`--mods` 可显式指定独立 MOD 目录。普通用户可省略 `--mods`。失败时退出码 2 表示输入或依赖问题，`missing_mods` 的 `missing` 列表给出具体原因。
 
 ```powershell
 .\Runtime\python.exe -I -B -X utf8 -m portable --kk-root "$env:KK_ROOT" --index-only
 .\Runtime\python.exe -I -B -X utf8 -m portable --kk-root "$env:KK_ROOT" --card "$env:KK_CARD" --audit
-.\Runtime\python.exe -I -B -X utf8 -m portable --kk-root "$env:KK_ROOT" --mods "$env:KK_MODS" --card "$env:KK_CARD"
 ```
 
-## 维护与构建
-
-`tools/kk_wardrobe/portable/` 负责原版建库、读卡、MOD 定位、UnityFS 解析、体型计算、材质、GLB 和缓存。`portable_build/` 只负责组装与验收。预览场景按白名单取试衣间、动作控制和主题脚本。构建不需要原卡、MOD、旧的 `stock.kkd`、骨架测量或 Unity 工程。运行包不含预建库、原版资源、Unity 播放器、校园场景或预转换模型。
-
-从源码直接读卡时，在仓库根目录使用安装了 msgpack 和 lz4 的 Windows CPython 3.13 x64。指定可写的 `--data` 目录。只有独立的原生对照验收才需要额外的测量文件、NumPy 和 Pillow。
-
-```powershell
-Push-Location tools\kk_wardrobe
-try { python -B -X utf8 -m portable --kk-root "$env:KK_ROOT" --card "$env:KK_CARD" --data "$env:LOCALAPPDATA/KKWardrobe/Data" }
-finally { Pop-Location }
-```
-
-打包使用安装了 msgpack 1.1.2 和 lz4 4.4.5 的 Windows CPython 3.13 x64 及 .NET Framework 的 csc。选择仓库外的新输出目录。预览版还需对应 Godot 的许可证 JSON，含引擎许可证与第三方声明。
+源码在 `tools/kk_wardrobe/portable/`。直接运行时从 `tools/kk_wardrobe` 目录执行 `python -B -X utf8 -m portable` 并附上上述参数和仓库外的 `--data` 目录。Windows x64 打包需要 CPython 3.13、msgpack 1.1.2、lz4 4.4.5 及 .NET Framework 的 csc。预览版还需 Godot 可执行文件及对应的引擎和第三方许可证 JSON。输出目标必须是仓库外的新目录。构建阶段无需任何 KK 文件。
 
 ```powershell
 $build = 'tools/kk_wardrobe/portable_build'
@@ -71,39 +83,39 @@ python -B "$build/package_windows.py" --dest ../KK-Converter --zip ../KK-Convert
 python -B "$build/package_windows.py" --viewer "$env:GODOT" --notices "$env:GODOT_NOTICES" --dest ../KK-Wardrobe-Viewer --zip ../KK-Wardrobe-Viewer.zip
 ```
 
-### 独立验收
+### 验收
 
-在仓库根目录运行 `python -B -m unittest discover -s tools/kk_wardrobe -p "test_portable.py"`。这组测试覆盖读卡结构、MOD 识别、缓存失效、独立安装和体型通道，不依赖实际游戏文件。
-
-实卡验收时，指定本机 KK 根目录和只含四个已验证原包的测试目录。每张卡都用新解压目录、空用户配置和受限 PATH。带审计的进程只可访问隔离目录及指定安装的原版 UnityFS 包。检查冷启动、缓存复用、错误输入、原件未变、损坏重建和重新索引。可另用 `compare_native.py` 对照原生几何与材质，或用 `compare_curves.py` 核对单控件测量样本。
+单元测试使用合成数据。解压测试用新的工作目录和隔离用户配置，按原卡摘要、清单、九个槽、体型、头部、缓存和输出文件检查。可指定任意数量的本机原卡。只有独立的旧版回归夹具和原生几何对照工具使用固定参考样本。
 
 ```powershell
-$build = 'tools/kk_wardrobe/portable_build'
-$files = Get-ChildItem -LiteralPath $env:TEST_MODS -Recurse -Filter '*.zipmod' | Select-Object -ExpandProperty FullName
-python -B "$build/clean_checks.py" --zip ../KK-Converter.zip --work ../CleanQA --a "$env:CARD_A" --b "$env:CARD_B" --mods $files --kk-root "$env:KK_ROOT"
-python -B "$build/compare_native.py" --package "$env:KK_PACKAGE" --native "$env:NATIVE_A" --output ../mesh-check.json
+python -B -m unittest discover -s tools/kk_wardrobe -p "test*.py"
+python -B "$build/verify_cards.py" --zip ../KK-Converter.zip --work ../CleanQA --kk-root "$env:KK_ROOT" --cards "$env:CARD_A" "$env:CARD_B"
+python -B "$build/verify_cards.py" --zip ../KK-Converter.zip --work ../OtherQA --kk-root "$env:KK_OTHER" --cards "$env:STOCK_CARD" --expect-missing "$env:MOD_CARD"
 ```
 
-Godot 检查使用独立测试书签，`KK_EVIDENCE` 必须指向可写测试目录。第一项和换卡项不需要校园，第二项使用原项目已有的校园及导入缓存。更换 `ACTOR` 和 `KK_PACKAGE` 可分别测试 1003 与 1019。图形回看时去掉 `--headless`，在双短横线后加 `--screenshots`。 换卡测试中 `KK_ROOT` 是两张卡所需 MOD 都齐全的安装，`KK_MISSING` 是缺少对应 MOD 的第二套完整 KK 安装。
+Godot 的测试参数须放在 `--` 后面。每个独立场景使用新的、可写的 `KK_EVIDENCE` 目录。下例第一项核对单张卡的全部搭配和各槽显隐。第二项实际通过菜单信号调用便携工具，三张原卡摘要必须不同。校园测试需要原项目的导入缓存。
 
 ```powershell
-$env:KK_EVIDENCE = (New-Item -ItemType Directory -Force ../WardrobeQA).FullName
-& $env:GODOT --headless --path . --script res://game/tests/wardrobe/check-wardrobe.gd -- --wardrobe-test "--expect-actor=$env:ACTOR" "--kk-package=$env:KK_PACKAGE"
-& $env:GODOT --headless --path . --script res://game/tests/wardrobe/check-wardrobe-runner.gd -- --wardrobe-test "--kk-package=$env:KK_PACKAGE"
-& $env:GODOT --headless --path . --script res://game/tests/wardrobe/check-card-swap.gd -- --wardrobe-test --kk-select "--input-a=$env:CARD_A" "--input-b=$env:CARD_B" "--kk-a=$env:KK_ROOT" "--kk-b=$env:KK_ROOT" "--kk-missing=$env:KK_MISSING"
+$tests = 'res://game/tests/wardrobe'
+& $env:GODOT --headless --path . --script "$tests/check-general-card.gd" -- --wardrobe-test "--kk-package=$env:KK_PACKAGE" "--expected-card=$env:KK_CARD"
+$options = @('--wardrobe-test','--live-convert',"--kk-tool=$env:KK_WARDROBE_HOME","--kk-root=$env:KK_ROOT","--card0=$env:CARD_A","--card1=$env:CARD_B","--card2=$env:CARD_C")
+& $env:GODOT --headless --path . --script "$tests/check-bindings.gd" -- @options
+& $env:GODOT --headless --path . --script "$tests/check-bindings.gd" -- @options --resume-test
 ```
 
-在完整游戏中验证选卡时，先指定另一份空白的 `KK_EVIDENCE`，并将 `PORTABLE_DIR` 指向刚解压的轻量版。先清空环境变量 `KK_WARDROBE_HOME`，这次测试会从游戏内的工具目录选择器开始。测试覆盖 1003 上场、切换到缺少 MOD 的安装、取消换卡、1019 上场和切回 1003。
+`--resume-test` 仅在同一测试目录首次绑定完成后运行，重开并检验解绑。再换一个全新目录，用相同参数运行 `check-role-bindings.gd` 核对原角色、校园 NPC 和比赛对手的独立外观。图形模式去掉 `--headless` 并在用户参数后加 `--screenshots`。三人合照的站位和相机只在测试期间临时调整。
 
-```powershell
-& $env:GODOT --headless --max-fps 120 --path . --script res://game/tests/wardrobe/check-live-card-swap.gd -- --wardrobe-test --kk-select "--portable-dir=$env:PORTABLE_DIR" "--input-a=$env:CARD_A" "--input-b=$env:CARD_B" "--kk-a=$env:KK_ROOT" "--kk-b=$env:KK_ROOT" "--kk-missing=$env:KK_MISSING"
-```
+在不同的空测试目录可运行下列补充场景。三份本地资源包应分别来自三张不同的原卡。
 
-自动化检查覆盖卡片归属、逐件绑定、显隐回切、草稿、保存、撤回、换卡和移动。它不能替代逐个动作的穿插检查或人工验收。
+| 测试脚本 | `--wardrobe-test` 之后的参数和检查 |
+| --- | --- |
+| `check-roster-bindings.gd` | `--package0=… --package1=… --package2=…`。对每个内置档案分别生成可控、校园、比赛三种实例，比较身份、卡片和能力。 |
+| `check-cast-storage.gd` | `--package0=…`。测试外部修改、损坏、回滚和移除。只在新的隔离测试配置运行。 |
+| `check-installed-bindings.gd` | `--role=res://art/characters/<模型名>.glb --card0=… --package0=…`。需要已导入的原有 GLB，解绑后核对原始路径、模型及文件摘要。 |
 
 ## 旧版 1003 采集流程
 
-旧版 `read_card.py`、`desktop.py` 和 `export_studio.py` 仍可单独使用。旧版资源包可继续通过 `--kk-package` 打开。要在开发环境从原卡启动旧流程，可用 `tools\kk_wardrobe\start.cmd --kk-legacy "--kk-root=$env:KK_ROOT"`。只使用指定卡的必要衣物时加 `--card-only`。原有开发工具另有一套依赖，按下文准备后可运行 `python -B -m unittest discover -s tools/kk_wardrobe -p "test_*.py"`。
+旧版 `read_card.py`、`desktop.py` 和 `export_studio.py` 仍可单独使用。旧版资源包可继续通过 `--kk-package` 打开。旧版采集只供独立开发工具使用，通用试衣间直接打开其完整输出包。只使用指定卡的必要衣物时加 `--card-only`。原有开发工具另有一套依赖，按下文准备后可运行 `python -B -m unittest discover -s tools/kk_wardrobe -p "test_*.py"`。
 
 旧版读卡适配限定为 `UserData/chara/female/LOCAL_Koikatu_F_20261219141207208_UMA 1003_09_h00.png`。程序验证这张卡的内容哈希，读取 44 个原卡身体参数、7 组坐标和 MOD 标识。头部固定为 0.48.0，V028 32 身体为 1.0.0。校服 GUID 与部件编号关联到已核验的 1.0 包。若所需资源不一致，保留上次有效包。任意角色卡和游戏内体型编辑不在这个适配范围内。
 

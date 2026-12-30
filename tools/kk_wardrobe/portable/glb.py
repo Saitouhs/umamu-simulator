@@ -58,7 +58,7 @@ class GLB:
         self.doc["skins"] = [dict(name="KKBody",joints=list(range(len(nodes))),skeleton=rig.parents.index(-1),
                                   inverseBindMatrices=self.attr(matrices,"MAT4"))]
 
-    def material(self, spec):
+    def texture_index(self,spec):
         image = self.images.get(spec)
         sha = digest(image)
         if sha not in self.textures:
@@ -66,18 +66,29 @@ class GLB:
             self.textures[sha] = idx
             self.doc["images"].append(dict(bufferView=self.view(image),mimeType="image/png"))
             self.doc["textures"].append(dict(source=idx))
+        return self.textures[sha]
+
+    def material(self, spec):
         ix = len(self.doc["materials"])
         material = dict(name="kk_%s_%02d"%(spec["name"],ix), doubleSided=spec["double"],
                         pbrMetallicRoughness=dict(metallicFactor=0.,roughnessFactor=1.,
-                                                 baseColorTexture=dict(index=self.textures[sha])))
-        if "cutoff" in spec:
+                                                 baseColorTexture=dict(index=self.texture_index(spec))))
+        if "gloss" in spec:
+            material.update(emissiveTexture=dict(index=self.texture_index(spec["gloss"]),texCoord=1),
+                            emissiveFactor=[1.,1.,1.])
+        if "opacity" in spec:
+            material["alphaMode"]="BLEND"
+            material["pbrMetallicRoughness"]["baseColorFactor"]=[1.,1.,1.,spec["opacity"]]
+        elif "cutoff" in spec:
             material.update(alphaMode="MASK",alphaCutoff=spec["cutoff"])
         self.doc["materials"].append(material)
         return ix
 
     def append(self, spec, slot):
         name = spec["name"]
-        if "stream" in spec:
+        if "_mesh" in spec:
+            mesh = spec["_mesh"]
+        elif "stream" in spec:
             mesh = StockMesh(spec)
         else:
             src = spec.get("source","body" if slot<0 else "school")
@@ -104,6 +115,9 @@ class GLB:
         require(all(math.isfinite(x) and abs(x)<5. for x in [*low,*high]), "网格范围异常 " + name)
         attributes = dict(POSITION=self.attr(xyz,"VEC3",(low,high)),NORMAL=self.attr(normal,"VEC3"),
                           TEXCOORD_0=self.attr(tex,"VEC2"))
+        if self.head and any("gloss" in mat for mat in spec["materials"]):
+            extra=array("f",(v for xy in mesh.gloss_uvs() for v in xy))
+            attributes["TEXCOORD_1"]=self.attr(extra,"VEC2")
         if not self.head:
             attributes.update(JOINTS_0=self.attr(joint,"VEC4"),WEIGHTS_0=self.attr(weight,"VEC4"))
             if colors:

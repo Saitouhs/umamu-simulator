@@ -9,6 +9,7 @@ var library: Library
 var state: Dictionary
 var shown: Dictionary
 var pieces: Dictionary
+var accessories: Dictionary
 var _model: Node3D
 var _rig: Skeleton3D
 var _body: MeshInstance3D
@@ -22,13 +23,16 @@ func bind(source: Library, model: Node3D, rig: Skeleton3D) -> bool:
 	_body = model.find_child("o_body_a",true,false) as MeshInstance3D
 	# Import drops unused vertices. The selected BodyGUID determines the
 	# expected referenced count and triangles, independently of the card ID.
-	var vertices := int(library.data.body.get("referenced",9071 if library.data.has("card") else 8302))
-	var triangles := int(library.data.body.get("triangles",15410))
-	if not _body or not _body.mesh or not _body.skin or _body.mesh.surface_get_array_len(0) != vertices:
+	var vertices := int(library.data.body.get("referenced",0))
+	var triangles := int(library.data.body.get("triangles",0))
+	if not _body or not _body.mesh or not _body.skin or (vertices > 0 and _body.mesh.get_surface_count()==1 and _body.mesh.surface_get_array_len(0) != vertices):
 		push_warning("Invalid KK body vertex count. Expected %d. Loaded %d." % [vertices,_body.mesh.surface_get_array_len(0) if _body and _body.mesh else -1])
 		return false
-	if library.data.has("card") and (_body.mesh.get_surface_count()!=1 or _body.mesh.surface_get_array_index_len(0)!=triangles*3):
-		push_warning("Incomplete V028 body surface")
+	var index_count := 0
+	for i in _body.mesh.get_surface_count():
+		index_count += _body.mesh.surface_get_array_index_len(i)
+	if library.data.has("card") and index_count!=triangles*3:
+		push_warning("Incomplete KK body surface")
 		return false
 	if rig.get_bone_count() != int(source.data.bones):
 		push_warning("Unexpected KK skeleton size %d" % rig.get_bone_count())
@@ -52,7 +56,10 @@ func _attach(slot: int, key: String, parts: Array) -> void:
 		node.set_meta(&"kk_item",key)
 		_rig.add_child(node,true)
 		nodes.append(node)
-	pieces[slot] = nodes
+	if slot == Library.N:
+		accessories[key] = nodes
+	else:
+		pieces[slot] = nodes
 
 
 func apply(next: Dictionary) -> bool:
@@ -70,12 +77,27 @@ func apply(next: Dictionary) -> bool:
 			push_warning("Cannot bind KK garment " + str(next.items[i]))
 			return false
 		changed[i] = parts
+	var extra_changes := {}
+	for key: String in next.get("extras",[]):
+		if not accessories.has(key):
+			var parts := library.meshes(key,_rig)
+			if parts.is_empty():
+				push_warning("Cannot bind KK accessory " + key)
+				return false
+			extra_changes[key] = parts
 	var upper: Dictionary = library.data.items[next.items[0]] if int(display.visible) & 1 else {}
 	var body_mask := library.mask(upper,"body_mask")
 	var inner_mask := library.mask(upper,"inner_mask")
 	if (upper.has("body_mask") and not body_mask) or (upper.has("inner_mask") and not inner_mask):
 		return false
 	# Validate all replacements before mutating any live renderer.
+	for key: String in accessories.keys():
+		if key not in next.get("extras",[]):
+			for extra: MeshInstance3D in accessories[key]:
+				extra.free()
+			accessories.erase(key)
+	for key: String in extra_changes:
+		_attach(Library.N,key,extra_changes[key])
 	for i: int in pieces.keys():
 		if state.items[i] == next.items[i]:
 			continue
@@ -91,6 +113,7 @@ func apply(next: Dictionary) -> bool:
 	var floor_source: Dictionary = library.data.items[next.items[next.shoe]] if int(display.visible) & 384 else library.data.body
 	_model.position.y = float(floor_source.get("lift",0.))
 	state = next.duplicate(true)
+	_model.set_meta(&"kk_hide_hair",state.get("hide_hair",false))
 	shown = display
 	_hem.wide_skirt = display.fit == "kk-school01"
 	Paint.apply(_model,_model.get_meta(&"kk_world",false))

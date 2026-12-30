@@ -393,6 +393,7 @@ namespace KKPortable
                         status.Text=Str(data,"message")+"   ·   "+Str(data,"seconds")+" 秒    /    "+library+"\r\n"+
                             Str(data,"mods")+" 个 MOD    /    "+Str(data,"items")+" 件衣物    /    "+
                             Str(data,"coordinates")+" 套原卡搭配";
+                        if (data.ContainsKey("notice")) Details(Str(data,"notice"));
                         output.Enabled=true;preview.Enabled=viewer;
                         help.SetToolTip(status,"资源已保存到 "+ result);
                         try { File.WriteAllText(Settings,json.Serialize(new {kk_root=Clean(mods),card=Clean(card)}),new UTF8Encoding(false)); }

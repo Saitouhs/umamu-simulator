@@ -7,6 +7,7 @@ import secrets
 import sys
 import traceback
 
+from .resources import UnqualifiedResource
 from .cache import convert, safe_directory, save
 from .card import Invalid
 from .library import installation
@@ -66,10 +67,16 @@ def main():
         if args.audit:
             result["runtime"] = audit()
         action = "原版库已就绪" if args.index_only else ("已加载缓存" if result["cache"]=="hit" else "转换完成")
+        if result.get("notes"):
+            result["notice"]="\n".join(result["notes"])
         report(100,action,"ready",**result)
         return 0
     except MissingMods as exc:
         report(0,str(exc),"error",code="missing_mods",missing=exc.missing,actor=exc.actor,library=exc.library)
+        return 2
+    except UnqualifiedResource as exc:
+        report(0,str(exc),"error",code="ambiguous_resource" if exc.candidates else "missing_resource",
+               category=exc.category,number=exc.number,candidates=exc.candidates)
         return 2
     except (Invalid, FileNotFoundError, PermissionError) as exc:
         report(0,str(exc),"error")

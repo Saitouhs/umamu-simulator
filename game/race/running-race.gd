@@ -12,6 +12,7 @@ const Field := preload("res://game/race/race-field.gd")
 const EntryMenu := preload("res://game/race/race-entry-menu.gd")
 const HUD := preload("res://game/race/race-hud.gd")
 const Roster := preload("res://game/ui/character-roster.gd")
+const Bindings := preload("res://game/wardrobe/bindings.gd")
 const Lineup := preload("res://game/race/race-lineup.gd")
 const Result := preload("res://game/race/race-result.gd")
 # Gate numbers increase from the inside line toward the outside rail.
@@ -84,7 +85,7 @@ func _start(mudland: bool, rivals: Array[Lineup.Rival] = [], opening_strategy :=
 
 func _start_at_gate(mudland: bool, rivals: Array[Lineup.Rival], opening_strategy: Pace.Strategy, player_gate: int) -> void:
 	if rivals.size() != Lineup.RIVALS:
-		rivals = Lineup.available(player.active_character_path).slice(0, Lineup.RIVALS)
+		rivals = Lineup.available(player.roster_path()).slice(0, Lineup.RIVALS)
 	_selected_rivals = rivals.duplicate()
 	_mudland = mudland
 	_countdown = 3.0
@@ -93,9 +94,9 @@ func _start_at_gate(mudland: bool, rivals: Array[Lineup.Rival], opening_strategy
 	phase = Phase.COUNTDOWN
 	_player_mask = player.collision_mask
 	_player = _place(player, player_gate)
-	_player.title = Roster.display_name(player.active_character_path)
+	_player.title = Roster.display_name(player.roster_path())
 	_opening_strategy = opening_strategy
-	var profile := Profile.new(player.active_character_path, "Runner proxy")
+	var profile := Profile.new(player.roster_path(), "Runner proxy")
 	player.race_pace = Pace.new(profile, opening_strategy, mudland)
 	var field_styles: Array[int] = [0, 0, 0, 0]
 	field_styles[opening_strategy] += 1
@@ -114,7 +115,9 @@ func _start_at_gate(mudland: bool, rivals: Array[Lineup.Rival], opening_strategy
 		rival.position = _grid_point(gate)
 		add_child(rival)
 		var entrant := _place(rival, gate)
-		var loaded := choice.path.is_empty() or rival.change_character(choice.path)
+		rival.kk_rival_key = Bindings.rival(choice.path,choice.academy_number)
+		var plain_proxy := choice.path.is_empty() and Bindings.lookup(rival.kk_rival_key).is_empty()
+		var loaded := plain_proxy or rival.change_character(choice.path,true)
 		entrant.title = choice.display_title() if loaded else tr("Academy runner %d") % index
 		var rival_profile := Profile.new(choice.path, choice.title)
 		var strategy := rival_profile.preferred_style(field_styles) as Pace.Strategy
@@ -139,7 +142,7 @@ func _physics_process(delta: float) -> void:
 		Phase.IDLE:
 			if not player.race.active() and player.race.at_start(player.global_position) 					and Input.is_action_just_pressed(&"race"):
 				player.mouse_motion = Vector2.ZERO
-				_menu.open(player.active_character_path)
+				_menu.open(player.roster_path())
 		Phase.COUNTDOWN:
 			_countdown = maxf(_countdown - delta, 0.0)
 			if _countdown > 0.001:
@@ -227,7 +230,7 @@ func _final_order() -> Array[Result]:
 		return a.progress.finish_time < b.progress.finish_time)
 	var results: Array[Result] = []
 	for entrant in ordered:
-		results.append(Result.new(entrant.title, entrant.runner.active_character_path,
+		results.append(Result.new(entrant.title, entrant.runner.roster_path(),
 			entrant.progress.finish_time, entrant == _player))
 	return results
 

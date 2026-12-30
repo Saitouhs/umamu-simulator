@@ -8,6 +8,7 @@ var _palms := PackedInt32Array()
 var _hip := -1
 var _sources := PackedInt32Array()
 var _targets := PackedInt32Array()
+var _drapes := PackedInt32Array()
 var _rest: Array[Quaternion] = []
 
 
@@ -18,6 +19,8 @@ func bind(rig: Skeleton3D) -> void:
 		_palms.append(rig.find_bone("Hand_Attach_" + side))
 	for i in rig.get_bone_count():
 		var joint := String(rig.get_bone_name(i))
+		if joint.begins_with("KKDrape_"):
+			_drapes.append(i)
 		if not joint.begins_with("Sp_Slot_MSkirt0_"):
 			continue
 		var source := rig.find_bone(joint.replace("Sp_Slot_", "Sp_Hi_"))
@@ -31,9 +34,16 @@ func bind(rig: Skeleton3D) -> void:
 
 func _process_modification() -> void:
 	var rig := get_skeleton()
+	if wide_skirt:
+		_clear_cuffs(rig)
+	for index in _drapes:
+		# The anchor follows the posed arm. A loose sleeve hangs under
+		# gravity instead of copying the rotation of the entire forearm.
+		var driver := rig.get_bone_parent(index)
+		var pivot := rig.get_bone_global_pose(driver).origin
+		rig.set_bone_global_pose(index,Transform3D(Basis.IDENTITY,pivot))
 	if not wide_skirt:
 		return
-	_clear_cuffs(rig)
 	for i in _sources.size():
 		rig.set_bone_pose_rotation(_targets[i], _rest[i] * rig.get_bone_pose_rotation(_sources[i]))
 
