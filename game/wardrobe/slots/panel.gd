@@ -18,6 +18,8 @@ var _lib: Library
 var _fit: Fitting
 var _view: DetailView
 var _image: TextureRect
+var _verifying := false
+var _change_card: Button
 var _keep: Button
 var _recall: Button
 var _preset: OptionButton
@@ -57,9 +59,9 @@ func _ready() -> void:
 	UI.stretch(title)
 	_source_button = UI.button(title,"资源来源",_toggle_sources,UI.Tone.BLUE)
 	_source_button.tooltip_text = "查看此转换包使用的 MOD、版本及转入 Godot 时的处理记录"
-	var source := UI.button(title, "更换卡片", choose_source.emit, UI.Tone.SOFT)
-	source.custom_minimum_size.x = 110
-	source.tooltip_text = "选择 KK 安装目录或更换角色卡"
+	_change_card = UI.button(title, "更换卡片", choose_source.emit, UI.Tone.SOFT)
+	_change_card.custom_minimum_size.x = 110
+	_change_card.tooltip_text = "选择 KK 安装目录或更换角色卡"
 	var sides := UI.row(sheet, 13)
 	UI.expand(sides, true)
 	_preview(sides)
@@ -268,6 +270,14 @@ func _source(key: String) -> String:
 	return "%s\n%s  ·  %d / %d" % [item.label,src.guid,src.category,src.id]
 
 
+func set_verifying(value: bool) -> void:
+	_verifying = value
+	_apply.disabled = value
+	_keep.disabled = value
+	_change_card.disabled = value
+	_refresh()
+
+
 func _refresh(failed := false) -> void:
 	var draft := _fit.state
 	var display := _fit.shown
@@ -311,6 +321,9 @@ func _refresh(failed := false) -> void:
 	if _sources and _sources.visible:
 		_note.text = "选中文字可复制   ·   Esc 返回换装"
 		_note.tooltip_text = ""
+	if _verifying:
+		_note.text = "缓存预览  ·  正在核对原卡和 MOD，可先试穿"
+		_note.tooltip_text = "核对通过后可以保存或绑定。源文件有变化时会重新加载。"
 	if failed:
 		_note.text = "部件校验失败，保留原搭配。"
 	_note.add_theme_color_override("font_color",Color("ae3855") if failed else UI.GREY)
@@ -325,6 +338,9 @@ func _choose_preset(index: int) -> void:
 	if index >= 0 and index < _lib.data.presets.size():
 		if _lib.pending_coordinate(index) >= 0:
 			_refresh()
+			if _verifying:
+				_note.text = "此搭配需要转换，请等原卡和 MOD 核对完成。"
+				return
 			outfit_requested.emit(index)
 		else:
 			_change(_lib.preset(index))
@@ -378,7 +394,7 @@ func _drag(event: InputEvent) -> void:
 
 
 func _save() -> void:
-	if not _fit:
+	if _verifying or not _fit:
 		return
 	if _lib.save_look(_fit.state):
 		_recall.disabled = false
@@ -400,7 +416,7 @@ func _restore_draft() -> void:
 
 
 func _commit() -> void:
-	if not _fit or not _lib.valid(_fit.state):
+	if _verifying or not _fit or not _lib.valid(_fit.state):
 		return
 	if in_game:
 		accepted.emit(_fit.state.duplicate(true))

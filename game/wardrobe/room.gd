@@ -37,6 +37,10 @@ var _package_path: String
 var _pending_draft: Dictionary
 var _ticket := ""
 var _pid := -1
+var _watch_request := ""
+var _preview_tried := false
+var _preview: Dictionary = {}
+var _before_preview: Actor
 var _outfit := -1
 var _coordinate := -1
 var _quick := false
@@ -133,6 +137,8 @@ func _ready() -> void:
 		_present(actor)
 	elif not _binding.is_empty() or "--kk-select" in OS.get_cmdline_user_args():
 		_thumbnail()
+	elif not _overlay and not _option("--kk-watch").is_empty():
+		_watch_conversion()
 	elif not offline.is_empty():
 		_open_package(offline)
 	elif not _folder.text.is_empty() and not _card.text.is_empty():
@@ -446,6 +452,7 @@ func _busy(value: bool) -> void:
 
 
 func _error(message: String) -> void:
+	_discard_preview()
 	_pid = -1
 	_status.add_theme_color_override("font_color", Color("a7294e"))
 	_indexing = false
@@ -474,12 +481,15 @@ func _import(index_only := false) -> void:
 		return
 	_details.hide()
 	_status.show()
-	if _outfit < 0:
-		_thumbnail()
-	if _outfit < 0 and not index_only and not _image.texture:
+	_preview_tried = false
+	_watch_request = ""
+	# The picker has already drawn its thumbnail. Never reopen the PNG or
+	# probe a sleeping game drive on the UI thread before consulting the cache.
+	if not index_only and (not _file_path().is_absolute_path() or _file_path().begins_with("//") \
+			or _file_path().get_extension().to_lower()!="png"):
 		_error("请选择本机的 KK 角色卡 PNG 原文件。")
 		return
-	if not _path().is_absolute_path() or _path().begins_with("//") or not DirAccess.dir_exists_absolute(_path()):
+	if not _path().is_absolute_path() or _path().begins_with("//"):
 		_error("请选择本机 Koikatu 安装根目录。")
 		return
 	_ticket = Crypto.new().generate_random_bytes(8).hex_encode()
@@ -510,6 +520,77 @@ func _import(index_only := false) -> void:
 	_progress.value = 1
 	_status.add_theme_color_override("font_color", UI.GREY)
 	_status.text = "正在检查本机 KK 原版库…"
+	if not index_only and _outfit<0 and not flags.has("--rebuild") and not flags.has("--reindex"):
+		# Start assembling the immutable local snapshot while Python starts.
+		# The worker alone can promote it to a usable binding.
+		var offer := Library.local_preview(_tool_home,_path(),_file_path())
+		if not offer.is_empty():
+			_offer_preview(offer)
+			if not _preview.is_empty():
+				print("KK_WARDROBE_LOCAL_PREVIEW id=",offer.id)
+
+
+func _watch_conversion() -> void:
+	# The standalone launcher already owns this conversion. Observe its ticket
+	# instead of starting a second scan, even if it finished during Godot startup.
+	var ticket := _option("--kk-watch")
+	var pid := _option("--kk-worker")
+	if ticket.length()!=16 or not ticket.is_valid_hex_number(false) or not pid.is_valid_int() or int(pid)<=0:
+		_error("读卡任务编号无效，请重新读取原卡。")
+		return
+	_started = Time.get_ticks_msec()
+	_ticket = ticket
+	_watch_request = Library.request_id(_path(),_file_path())
+	_exit_seen = -1
+	_pid = int(pid)
+	_busy(true)
+
+
+func _offer_preview(offer: Dictionary) -> void:
+	if _preview_tried or _indexing or _outfit>=0 or panel or _closed:
+		return
+	_preview_tried = true
+	var id := str(offer.get("id",""))
+	var hash := str(offer.get("receipt",""))
+	if id.length()!=16 or not id.is_valid_hex_number(false) or hash.length()!=64 or not hash.is_valid_hex_number(false):
+		return
+	var candidate := Actor.new()
+	if not candidate.open_package(_cache_dir.path_join("Packages").path_join(id),offer):
+		return
+	var original := actor
+	if not _present(candidate,true):
+		return
+	_before_preview = original
+	_preview = offer.duplicate(true)
+	panel.set_verifying(true)
+	print("KK_WARDROBE_PREVIEW id=",id," pending=true panel_ms=",Time.get_ticks_msec()-_started)
+
+
+func _discard_preview() -> void:
+	if _preview.is_empty():
+		return
+	panel.hide()
+	panel.queue_free()
+	panel = null
+	actor = _before_preview
+	_before_preview = null
+	_preview = {}
+	_form.show()
+
+
+func _confirm_preview(status: Dictionary) -> bool:
+	if _preview.is_empty():
+		return false
+	for key: String in ["id","receipt","card","head","revision"]:
+		if status.get(key)!=_preview.get(key):
+			_discard_preview()
+			return false
+	_preview = {}
+	_before_preview = null
+	panel.set_verifying(false)
+	# Keep the same rig, pose, in-progress slot changes and camera.
+	_record_package(actor,actor.folder,status)
+	return true
 
 
 func _process(delta: float) -> void:
@@ -518,14 +599,22 @@ func _process(delta: float) -> void:
 	_poll -= delta
 	if _poll > 0.:
 		return
-	_poll = .12
+	_poll = .04 if not _preview_tried and Time.get_ticks_msec()-_started<700 else .12
 	var status := Library._read(_cache_dir.path_join("Status").path_join(_ticket + ".json"))
 	if status.get("ticket") == _ticket:
+		if not _watch_request.is_empty() and status.get("request")!=_watch_request:
+			_error("原卡和读卡任务不匹配，请重新读取原卡。")
+			return
 		_progress.value = float(status.get("percent", 0))
 		_status.text = "%s  ·  %.1f 秒" % [status.get("message", ""), (Time.get_ticks_msec() - _started) * .001]
 		if _waiting:
 			_wait_bar.value = _progress.value
 			_wait_text.text = _status.text
+		if status.get("state") == "working":
+			if status.get("superseded",false):
+				_discard_preview()
+			elif status.get("preview") is Dictionary:
+				_offer_preview(status.preview)
 		if status.get("state") == "error":
 			_error(status.message)
 			return
@@ -544,9 +633,20 @@ func _process(delta: float) -> void:
 				_error("缓存编号无效。")
 				return
 			_pid = -1
-			_open_package(_cache_dir.path_join("Packages").path_join(id), status)
+			if not _confirm_preview(status):
+				_open_package(_cache_dir.path_join("Packages").path_join(id), status)
 			return
-	if not OS.is_process_running(_pid):
+	# Windows only tracks processes created by this Godot instance. The
+	# standalone launcher owns the worker, which holds this file until exit.
+	var running: bool
+	if not _watch_request.is_empty() and OS.get_name()=="Windows":
+		var live := _ticket + "." + str(_pid) + ".running"
+		running = FileAccess.file_exists(_cache_dir.path_join("Status").path_join(live))
+	else:
+		running = OS.is_process_running(_pid)
+	if running:
+		_exit_seen = -1
+	else:
 		if _exit_seen < 0:
 			_exit_seen = Time.get_ticks_msec()
 		elif Time.get_ticks_msec() - _exit_seen > 900:
@@ -564,6 +664,10 @@ func _open_package(path: String, status: Dictionary = {}) -> void:
 		_clear_wait()
 	elif not _present(next):
 		return
+	_record_package(next,path,status)
+
+
+func _record_package(next: Actor, path: String, status: Dictionary) -> void:
 	_package_path = path
 	var original := _file_path()
 	if status.is_empty():
@@ -584,10 +688,11 @@ func _open_package(path: String, status: Dictionary = {}) -> void:
 			file.close()
 	if _quick:
 		_close()
-	print("KK_WARDROBE_READY cache=", status.get("cache", "offline"), " count=", actor.slots.data.items.size(), " actor=", actor.slots.data.actor, " pid=", OS.get_process_id())
+	print("KK_WARDROBE_READY cache=", status.get("cache", "offline"), " count=", actor.slots.data.items.size(), " actor=", actor.slots.data.actor, " pid=", OS.get_process_id(),
+			" verified_ms=",Time.get_ticks_msec()-_started if not status.is_empty() else -1)
 
 
-func _present(next: Actor) -> bool:
+func _present(next: Actor, provisional := false) -> bool:
 	var preview := FittingPanel.new()
 	preview.name = "FittingRoom"
 	preview.actor = next
@@ -600,7 +705,8 @@ func _present(next: Actor) -> bool:
 	add_child(preview)
 	if not preview._fit:
 		preview.queue_free()
-		_error("模型没有完成绑定。请重新读取原卡。")
+		if not provisional:
+			_error("模型没有完成绑定。请重新读取原卡。")
 		return false
 	actor = next
 	panel = preview
@@ -609,6 +715,8 @@ func _present(next: Actor) -> bool:
 
 
 func _accept(draft: Dictionary) -> void:
+	if not _preview.is_empty() or _pid>0:
+		return
 	if not apply_to_runner.is_valid() or not apply_to_runner.call(actor, draft):
 		panel._refresh(true)
 		return
@@ -616,6 +724,8 @@ func _accept(draft: Dictionary) -> void:
 
 
 func _source() -> void:
+	if not _preview.is_empty():
+		return
 	_pending_draft = panel._fit.state.duplicate(true)
 	panel.queue_free()
 	panel = null

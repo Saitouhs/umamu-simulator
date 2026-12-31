@@ -48,11 +48,7 @@ class Prefab:
         return self.nodes[transform]
 
     def root(self, name):
-        matches = []
-        for game in self.book.groups.get(1, ()):
-            label, parts = self.obj(game)
-            if label == name and parts and not self.node(parts[0])[1]:
-                matches.append(parts[0])
+        matches = [t for t in self.book.transforms(name) if not self.node(t)[1]]
         require(len(matches)==1, "找不到唯一的 KK 高精度预制体 " + name)
         return matches[0]
 

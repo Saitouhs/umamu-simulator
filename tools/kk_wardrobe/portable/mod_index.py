@@ -4,11 +4,14 @@ DirEntry.stat() on Windows omits the file ID. Query the directory in batches
 instead of opening every zipmod to recover it. Fall back per directory on
 filesystems which don't implement extended directory enumeration.
 """
+import json
 import os
+import secrets
 import struct
 import sys
+import time
 
-from .card import Invalid
+from .card import Invalid, digest, require
 from .catalog import signature
 
 
@@ -88,7 +91,7 @@ def _portable(folder):
     return dirs, files
 
 
-def candidates(root):
+def candidates(root, *, with_keys=False):
     if not root.is_dir():
         return
     pending = [root]
@@ -107,5 +110,94 @@ def candidates(root):
         except OSError as exc:
             raise Invalid("所选 MOD 子目录无法读取 " + str(folder)) from exc
         pending.extend(folder/name for name in sorted(dirs, reverse=True))
-        for name, stat in sorted(files):
-            yield folder/name, stat
+        if with_keys:
+            prefix = folder.relative_to(root).as_posix() + "/" if folder != root else ""
+            for name, stat in sorted(files):
+                yield folder/name, stat, prefix + name
+        else:
+            for name, stat in sorted(files):
+                yield folder/name, stat
+
+
+class IndexJournal:
+    """Durable batches for one MOD root. Never use these as a file list.
+
+    The caller holds this index's writer lock. Only current directory entries
+    with matching signatures may reuse a hint. A short or corrupt record is
+    ignored, and selected providers are still opened and hashed in full.
+    """
+    BATCH = 128
+    INTERVAL = 2.0
+    TAG = b"KK-INDEX-1 "
+
+    def __init__(self, index, previous, *, reset=False):
+        self.path = index.with_suffix(".resume")
+        require(self.path.resolve() == self.path, "MOD 索引进度不能使用外部链接")
+        self.pending = {}
+        self.restored = set()
+        self.stats = dict(found=0, resumed=0, scanned=0, lists=0, readers=0, manifest_seconds=0.)
+        self.last = time.monotonic()
+        self.dirty = self.path.exists()
+        if reset:
+            previous.clear()
+            # A forced reindex must never resurrect pre-reset hints on restart.
+            self._start(True)
+        elif self.dirty:
+            self._recover(previous)
+            if not self.dirty:
+                self._start(True)
+
+    def _start(self, reset):
+        tmp = self.path.with_name("." + secrets.token_hex(12) + ".tmp")
+        with tmp.open("xb") as stream:
+            stream.write(self.TAG + (b"reset" if reset else b"merge") + b"\n")
+        os.replace(tmp, self.path)
+        self.dirty = True
+
+    def _recover(self, previous):
+        with self.path.open("rb") as stream:
+            header = stream.readline(64)
+            if header == self.TAG + b"reset\n":
+                previous.clear()
+            elif header != self.TAG + b"merge\n":
+                # A damaged header cannot establish whether old hints are safe.
+                previous.clear()
+                self.dirty = False
+                return
+            for line in stream:
+                expected, _, raw = line.rstrip(b"\n").partition(b" ")
+                if len(expected) != 64 or digest(raw).encode("ascii") != expected:
+                    continue
+                try:
+                    rows = json.loads(raw)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(rows, dict):
+                    previous.update(rows)
+                    self.restored.update(rows)
+
+    def record(self, key, meta):
+        self.pending[key] = meta
+        if len(self.pending) >= self.BATCH or time.monotonic() - self.last >= self.INTERVAL:
+            self.flush()
+
+    def flush(self):
+        if not self.pending:
+            return
+        if not self.dirty:
+            self._start(False)
+        raw = json.dumps(self.pending, ensure_ascii=False, separators=(",", ":")).encode("utf8")
+        require(self.path.resolve() == self.path and self.path.stat().st_nlink <= 1,
+                "MOD 索引进度不能使用外部链接")
+        with self.path.open("ab") as stream:
+            # Separate from even a torn final line left by a terminated process.
+            stream.write(b"\n" + digest(raw).encode("ascii") + b" " + raw + b"\n")
+        self.pending.clear()
+        self.last = time.monotonic()
+
+    def published(self):
+        # The complete index has already been replaced atomically.
+        self.pending.clear()
+        if self.dirty:
+            self.path.unlink(missing_ok=True)
+            self.dirty = False

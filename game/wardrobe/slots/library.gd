@@ -33,13 +33,91 @@ static func _read(path: String) -> Dictionary:
 	return doc.data
 
 
+# Match cache.request_id for a normal --current import. A non-standard path,
+# separate MOD root, or unknown runtime falls back to the worker's own offer.
+static func request_id(root: String, card: String) -> String:
+	return (root.to_lower()+"\n"+card.to_lower()+"\n\n0").sha256_text()
+
+
+static func local_preview(tool: String, root: String, card: String) -> Dictionary:
+	var request := request_id(root,card)
+	var home := DirAccess.open(tool)
+	if not home or home.is_link("Data"):
+		return {}
+	var data := tool.path_join("Data")
+	var base := DirAccess.open(data)
+	if not base or base.is_link("Index") or base.is_link("Packages"):
+		return {}
+	var index := DirAccess.open(data.path_join("Index"))
+	var name := "preview-"+request+".json"
+	if not index or not index.file_exists(name) or index.is_link(name):
+		return {}
+	var link := _read(index.get_current_dir().path_join(name))
+	var id := str(link.get("id",""))
+	var family := str(link.get("family",""))
+	if link.get("request")!=request or id.length()!=16 or not id.is_valid_hex_number(false) \
+			or family.length()!=64 or not family.is_valid_hex_number(false):
+		return {}
+	var snapshot := "snapshot-"+id+".json"
+	var latest := "outfits-"+family+".json"
+	if index.is_link(snapshot) or index.is_link(latest):
+		return {}
+	var record := _read(index.get_current_dir().path_join(snapshot))
+	if record.get("family")!=family or record.get("receipt")!=link.get("receipt") \
+			or _read(index.get_current_dir().path_join(latest)).get("id")!=id:
+		return {}
+	# Do not offer a package left by a different version of the converter.
+	var scripts := DirAccess.open(tool.path_join("Runtime/Lib/portable"))
+	if not scripts:
+		return {}
+	var code := {}
+	for file in scripts.get_files():
+		if file.ends_with(".py"):
+			var text := FileAccess.get_file_as_string(scripts.get_current_dir().path_join(file))
+			code[file] = text.replace("\r\n","\n").sha256_text()
+	if code.is_empty() or JSON.stringify(code).sha256_text()!=link.get("code"):
+		return {}
+	var packages := DirAccess.open(data.path_join("Packages"))
+	if not packages or packages.is_link(id):
+		return {}
+	var folder := packages.get_current_dir().path_join(id)
+	var tree := DirAccess.open(folder)
+	if not tree or tree.is_link("receipt.json"):
+		return {}
+	var receipt := _read(folder.path_join("receipt.json"))
+	if not receipt.get("files") is Dictionary or receipt.get("key")!=record.get("key"):
+		return {}
+	# Actor.open_package validates the receipt digest and each listed file.
+	# Also reject unexpected entries or redirected subdirectories up front.
+	if not _local_tree(tree, "", receipt.files, str(link.get("revision",""))):
+		return {}
+	return link
+
+
+static func _local_tree(dir: DirAccess, prefix: String, files: Dictionary, revision: String) -> bool:
+	dir.include_hidden = true
+	for file in dir.get_files():
+		if dir.is_link(file) or (prefix+file!="receipt.json" and not files.has(prefix+file)):
+			return false
+	for child in dir.get_directories():
+		var relative := prefix+child
+		if dir.is_link(child) or relative not in ["heads","slots","slots/"+revision]:
+			return false
+		var sub := DirAccess.open(dir.get_current_dir().path_join(child))
+		if not sub or not _local_tree(sub,relative+"/",files,revision):
+			return false
+	return true
+
+
 func _verified_file(desc: Dictionary, suffix: String) -> String:
 	var file := str(desc.get("file", ""))
 	if not file.is_valid_filename() or file != file.get_file() or not file.ends_with(suffix):
 		return ""
 	var path := folder.path_join(file)
-	if _verified.get(file, "") != str(desc.get("sha256", "missing")):
-		if not FileAccess.file_exists(path) or str(desc.get("sha256","")).length() != 64:
+	if not desc.get("sha256") is String or desc.sha256.length()!=64:
+		return ""
+	if _verified.get(file, "") != desc.sha256:
+		if not FileAccess.file_exists(path):
 			return ""
 		if FileAccess.get_sha256(path) != desc.sha256:
 			return ""
@@ -48,6 +126,7 @@ func _verified_file(desc: Dictionary, suffix: String) -> String:
 
 
 func load_catalog(root: String) -> bool:
+	_verified.clear()
 	var active := _read(root.path_join("active.json"))
 	var id := str(active.get("revision",""))
 	if active.get("schema") != 1 or id.length() != 16 or not id.is_valid_hex_number(false):

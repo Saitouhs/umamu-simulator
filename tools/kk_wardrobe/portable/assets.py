@@ -175,7 +175,7 @@ def unpack_bundle(raw, limit=128 << 20, resources=None):
     total = sum(row[0] for row in blocks)
     count = table.read(">I")[0]
     # The logical size may be much larger than any single mesh or image.
-    paged=resources is not None and total>min(limit,48<<20) and not all(not c&63 for _,_,c in blocks)
+    paged=resources is not None and total>min(limit,12<<20) and not all(not c&63 for _,_,c in blocks)
     require(total<=(2<<30 if paged else limit) and 1<=count<=64, "KK 资源过大或包含过多分区")
     parts = []
     for _ in range(count):
@@ -202,6 +202,63 @@ def unpack_bundle(raw, limit=128 << 20, resources=None):
     return payloads[0]
 
 
+class ArchiveCache:
+    """Bounded per-job cache of immutable archives, never poses or materials.
+
+    Discard regenerable UnityFS pages before dropping an entire directory.
+    The preflight counts the uses of each bundle on requested coordinates.
+    Remove one-off bundles first, breaking equal-use ties by recency.
+    """
+    def __init__(self, budget=384<<20):
+        self.budget = budget
+        self.requests = {}
+        self.clear()
+
+    def expect(self, key):
+        self.requests[key] = self.requests.get(key,0) + 1
+
+    def clear(self):
+        self.books = OrderedDict()
+        self.cold = set()
+        self.reserved = 0
+        self.requests.clear()
+
+    def get(self, key):
+        book = self.books.get(key)
+        if book is not None:
+            self.books.move_to_end(key)
+            if key in self.cold:
+                self.cold.remove(key)
+                self.reserved += book.page_budget
+                self._trim(key)
+        return book
+
+    def put(self, key, book):
+        self.books[key] = book
+        self.reserved += book.cache_cost
+        self._trim(key)
+        return book
+
+    def _trim(self, active):
+        # One oversized book may be needed to finish the current operation.
+        while len(self.books)>1 and (self.reserved>self.budget or len(self.books)>48):
+            if len(self.books)<=48:
+                target = next((k for k,v in self.books.items()
+                               if k!=active and v.page_budget and k not in self.cold),None)
+                if target is not None:
+                    book = self.books[target]
+                    book.release_pages()
+                    self.cold.add(target)
+                    self.reserved -= book.page_budget
+                    continue
+            target = min((k for k in self.books if k!=active), key=lambda k:self.requests.get(k,0))
+            removed = self.books.pop(target)
+            self.reserved -= removed.cache_cost
+            if target in self.cold:
+                self.cold.remove(target)
+                self.reserved += removed.page_budget
+
+
 class Archive:
     MESH = 43
     IMAGE = 28
@@ -210,6 +267,7 @@ class Archive:
         self.identity,self.painter,self.notes=identity,painter,notes
         self.resources = {}
         self.data = unpack_bundle(raw,(768 if local else 384)<<20,self.resources)
+        self._names = None
         f = Stream(self.data)
         _, length, version, base = f.read(">IIII")
         require(version == 17 and length == len(self.data) and f.take(4)[0] == 0,
@@ -250,6 +308,43 @@ class Archive:
         require(f.p <= base, "Unity 目录损坏")
         require(not self.later_textures or not ({1,4,23,33,43,137} & self.groups.keys()),
                 "Unity 2017.4 目前仅支持贴图包")
+
+        # Estimate retained storage for the per-conversion LRU. Count the
+        # backing buffer once, including .resS data, plus room for object
+        # lookups. Stock maps are demand-paged by the OS.
+        self.page_budget = 0
+        if isinstance(self.data,_Window):
+            largest = max(n for _,n,_ in self.data.pages.blocks)
+            self.page_budget = min(self.data.pages.size,max(24<<20,largest)) + (16<<20)
+            payload = (0 if local else len(raw)) + self.page_budget
+        else:
+            payload = 0 if local and self.data.obj is raw else len(self.data.obj)
+        self.cache_cost = payload + len(self.records)*512 + 4096
+
+    def release_pages(self):
+        pages = self.data.pages
+        pages.cache.clear()
+        pages.resident = 0
+        self.small.clear()
+        self.small_bytes = 0
+        # Keep the cumulative decompression limit and the name index intact.
+
+    def transforms(self, name):
+        # An archive may contain thousands of GameObjects and dozens of
+        # hairstyles. Index names and first components once. Parent tests
+        # still run on actual matches and collisions are never discarded.
+        if self._names is None:
+            names = {}
+            for game in self.groups.get(1, ()):
+                row = self.entry(game,1)
+                components = row.array(12,10000)
+                row.u()
+                label = row.string()
+                if components:
+                    group,transform = struct.unpack_from("<iq",components)
+                    names.setdefault(label,[]).append(0 if group else transform)
+            self._names = names
+        return self._names.get(name,())
 
     def entry(self, path_id, kind):
         record = self.records.get(path_id)

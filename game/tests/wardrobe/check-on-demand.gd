@@ -26,6 +26,19 @@ func _check(ok: bool, detail: String) -> bool:
 
 
 func _finish() -> void:
+	# Let the trial and runner coroutines release their last GLB references
+	# before shutting down the rendering device.
+	call_deferred("_finish_after_cleanup")
+
+
+func _finish_after_cleanup() -> void:
+	for child in root.get_children():
+		if child is Room:
+			child.queue_free()
+	for i in 3:
+		await process_frame
+	if DisplayServer.get_name()!="headless":
+		await RenderingServer.frame_post_draw
 	print("ON_DEMAND_RESULT ok=",failures==0," checks=",checks)
 	quit(0 if failures==0 else 1)
 

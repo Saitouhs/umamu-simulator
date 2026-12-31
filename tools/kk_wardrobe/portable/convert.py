@@ -1,10 +1,11 @@
 """Build a self-contained Godot wardrobe from a card and this install's assets."""
+from contextlib import closing
 import json
 from zipfile import BadZipFile
 import struct
 
 from .anatomy import body,portrait
-from .attire import plan
+from .attire import plan, preflight
 from .demand import continuation
 from .card import Invalid, digest, require, unpack
 from .schema import SLOTS
@@ -21,10 +22,12 @@ def json_bytes(data):
 
 
 def build(dest,db,info,raw_body,blocks,files,report,*,root,software=False,previous=None):
-    report(20,"正在按原卡的清单编号读取本机预制体")
+    report(20,"正在预检所选搭配的服装、饰品与模型资源")
     try:
-        with Painter(software=software) as painter:
-            resources=Resources(root,db,info,files,painter=painter)
+        resources=Resources(root,db,info,files)
+        preflight(resources,previous.catalog if previous else None)
+        with closing(resources), Painter(software=software) as painter:
+            resources.painter=painter
             palette=Palette(resources,unpack(raw_body),painter)
             result=render(dest,db,info,blocks,report,resources,palette,previous)
             resources.finish()

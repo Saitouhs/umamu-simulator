@@ -18,7 +18,10 @@ var source: Dictionary = {}
 
 func open_package(path: String, result: Dictionary = {}) -> bool:
 	folder = path.simplify_path()
-	var receipt := Library._read(folder.path_join("receipt.json"))
+	var receipt_path := folder.path_join("receipt.json")
+	if result.has("receipt") and (str(result.receipt).length()!=64 or FileAccess.get_sha256(receipt_path)!=result.receipt):
+		return false
+	var receipt := Library._read(receipt_path)
 	var assets: Dictionary = receipt.get("assets", {})
 	if receipt.get("schema") != 1 or not assets.has("head") or not assets.has("revision"):
 		return false
@@ -82,6 +85,16 @@ func _verify_inventory(receipt: Dictionary) -> bool:
 			return false
 		if not key.get_file().is_valid_filename() or not files[key] is String or files[key].length()!=64:
 			return false
+		# Both were already hashed during this same open, against their
+		# catalogue entries. Match the receipt to those exact digests.
+		if key==_head_asset:
+			if files[key]!=slots.data.card.head_sha256:
+				return false
+			continue
+		if key==prefix+str(slots.data.body.file):
+			if files[key]!=slots.data.body.sha256:
+				return false
+			continue
 		var path := folder.path_join(key)
 		if not FileAccess.file_exists(path) or FileAccess.get_sha256(path)!=files[key]:
 			return false

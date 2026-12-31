@@ -5,10 +5,11 @@ import os
 from pathlib import Path
 import secrets
 import sys
+import time
 import traceback
 
 from .resources import UnqualifiedResource
-from .cache import convert, safe_directory, save
+from .cache import convert, local_preview, request_id, safe_directory, save
 from .card import Invalid
 from .library import installation
 from .sources import MissingMods
@@ -51,23 +52,64 @@ def main():
     if not kk:
         cli.error("需要 --kk-root Koikatu 安装根目录")
     folder = args.data.absolute()
-    try:
-        if folder.is_relative_to(installation(kk)):
-            cli.error("请选择 KK 安装目录以外的缓存位置")
-    except Invalid:
-        pass  # Return a structured error via the same UI ticket as other failures.
+    # A normal tool folder is outside either possible KK root. Avoid touching
+    # the game drive until after announcing a verified, purely local preview.
+    requested = Path(str(kk).strip().strip('"')).absolute()
+    possible = requested.parent if requested.name.lower() in ("abdata","mods") else requested
+    if folder.is_relative_to(possible):
+        try:
+            if folder.is_relative_to(installation(kk)):
+                cli.error("请选择 KK 安装目录以外的缓存位置")
+        except Invalid:
+            pass  # Return a structured error via the same UI ticket as other failures.
     status = safe_directory(folder,"Status")/(args.ticket+".json")
 
+    mods = args.mods if args.kk_root else None
+    request = request_id(kk,args.card,mods,args.software) if args.current and args.card else ""
+    preview = None
+    lifetime = None
+    superseded = False
+
     def report(percent,message,state="working",**extra):
+        nonlocal superseded
+        if request:
+            extra["request"]=request
+        if state=="working" and request:
+            # Persist a withdrawal across polls, even during a long MOD scan.
+            superseded = superseded or extra.get("superseded",False) or percent>=20
+            if superseded:
+                extra["superseded"]=True
+            elif preview and (os.name!="nt" or lifetime is not None):
+                extra["preview"]=preview
         event = dict(ticket=args.ticket,state=state,percent=percent,message=message,**extra)
         save(status,event)
         if sys.stdout:
             print(json.dumps(event,ensure_ascii=False),flush=True)
 
     try:
-        result = convert(kk,args.card,folder,report,mods=args.mods if args.kk_root else None,
+        start = time.perf_counter()
+        if args.current and args.card and not (args.rebuild or args.reindex or args.extend or args.coordinate is not None):
+            preview = local_preview(folder,kk,args.card,mods,args.software)
+            if preview:
+                # Windows Godot cannot query a process created by the launcher.
+                # Publish a preview only after acquiring a delete-on-close file.
+                # The OS releases it even on a hard kill. If unavailable, the
+                # launcher can still open the final package after verification.
+                if os.name=="nt":
+                    try:
+                        live = status.with_suffix(f".{os.getpid()}.running")
+                        lifetime = os.open(live,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_TEMPORARY)
+                    except OSError:
+                        pass
+                preview["seconds"]=round(time.perf_counter()-start,4)
+                report(1,"已核对本地缓存，正在后台检查原卡和 MOD")
+        result = convert(kk,args.card,folder,report,mods=mods,
                          rebuild=args.rebuild,reindex=args.reindex,software=args.software,
-                         current=args.current,extend=args.extend,coordinate=args.coordinate)
+                         current=args.current,extend=args.extend,coordinate=args.coordinate,
+                         preview_card=preview["card"] if preview else None)
+        result["seconds"] = round(time.perf_counter()-start,3)
+        if preview:
+            result["preview_seconds"] = preview["seconds"]
         if args.audit:
             result["runtime"] = audit()
         action = "原版库已就绪" if args.index_only else ("已加载缓存" if result["cache"]=="hit" else "转换完成")
@@ -80,7 +122,7 @@ def main():
         return 2
     except UnqualifiedResource as exc:
         report(0,str(exc),"error",code="ambiguous_resource" if exc.candidates else "missing_resource",
-               category=exc.category,number=exc.number,candidates=exc.candidates)
+               category=exc.category,number=exc.number,candidates=exc.candidates,location=exc.location)
         return 2
     except (Invalid, FileNotFoundError, PermissionError) as exc:
         report(0,str(exc),"error")
@@ -91,6 +133,9 @@ def main():
         log.write_text(detail,encoding="utf8")
         report(0,"转换失败。请查看本机日志 "+log.name+"。 "+str(exc)[:180],"error")
         return 1
+    finally:
+        if lifetime is not None:
+            os.close(lifetime)
 
 
 if __name__=="__main__":

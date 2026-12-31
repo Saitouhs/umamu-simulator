@@ -4,11 +4,11 @@ import struct
 
 from .anatomy import accessory, body_anchors, materials, mesh_part, world_map
 from .rig import IDENTITY, matrix, multiply
-from .card import clean, require, unpack, reference, CLOTH
+from .card import clean, require, unpack, reference, CLOTH, Invalid
 from .extensions import variant
 from .fit import indices
 from .prefab import Prefab
-from .resources import present
+from .resources import present, UnqualifiedResource
 from .schema import DEFAULT,SLOTS,dye_signature,garment_id,stamp
 
 
@@ -38,6 +38,64 @@ def layers(r,source,parts,coord):
         start=200 if number==1 else 210
         return [r.row(start+i,n,coordinate=coord) for i,n in enumerate(parts)]
     return [source]
+
+
+def clothing_row(r,coord,slot,number):
+    return r.row(105+min(slot,7),number,coordinate=coord,
+                 prop=f"outfit{coord}.ChaFileClothes.Clothes"+CLOTH[slot])
+
+
+def preflight(r,previous=None):
+    """Check only required rows and prefab files, before creating a painter.
+
+    Image columns may refer to virtual PNGs, embedded materials or unused
+    colour channels. They are not unconditional UnityFS dependencies.
+    """
+    info=r.info
+    raw=info["_parts"]
+    where="身体"
+    try:
+        if not previous:
+            owner=raw.get("body_source")
+            if owner:
+                r.check_bundle(owner["file"],info["references"]["body"]["guid"])
+            else:
+                r.check_bundle("chara/oo_base.unity3d","stock")
+            where="头部"
+            r.check_asset(r.row(100,raw["face"]["headId"],role="face"))
+            for i,part in enumerate(raw["hair"]["parts"]):
+                where=f"发型槽 {i+1}"
+                row=r.row(101+i,part["id"],role="hair"+(str(i) if i else ""))
+                if row.get("MainData") not in ("0","","p_dummy"):
+                    r.check_asset(row)
+
+        for coord in info["coordinates"]:
+            i=coord["index"]
+            if ("loaded" in info and i not in info["loaded"] or
+                    previous and not previous["presets"][i+1].get("deferred")):
+                continue
+            label=f"第 {i+1} 套「{coord['name']}」"
+            for j,number in enumerate(coord["ids"]):
+                if number:
+                    where=label+" · "+SLOTS[j]
+                    source=clothing_row(r,i,j,number)
+                    for row in layers(r,source,coord["split"],i):
+                        if row.get("MainData") not in ("0","","p_dummy"):
+                            r.check_asset(row)
+            for slot,part in enumerate(raw["accessories"][i]):
+                cat,number=part["type"],part["id"]
+                if cat in (-1,120):
+                    continue
+                where=label+f" · 饰品槽 {slot+1}"
+                if r.orphan(cat,number,"饰品",coordinate=i,part=slot):
+                    continue
+                row=r.row(cat,number,coordinate=i,part=slot)
+                if row.get("MainData")!="p_dummy":
+                    r.check_asset(row)
+    except UnqualifiedResource as exc:
+        raise UnqualifiedResource(exc.category,exc.number,exc.candidates,location=where) from exc
+    except Invalid as exc:
+        raise Invalid(f"资源预检 · {where} · {exc}") from exc
 
 
 def bind_center(a):
@@ -315,7 +373,7 @@ def plan(r,palette,blocks,anchors,report,previous=None):
             if i==info["selected"] and info["states"][j]>=2:
                 hidden |= 1<<j
             cat=105+min(j,7)
-            source=r.row(cat,native,coordinate=i,prop=f"outfit{i}.ChaFileClothes.Clothes"+CLOTH[j])
+            source=clothing_row(r,i,j,native)
             if all(layer.get("MainData") in ("0","","p_dummy")
                    for layer in layers(r,source,split,i)):
                 # A composite sailor/jacket slot can have all three subparts

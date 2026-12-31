@@ -4,14 +4,14 @@ Recipes below identify the supported high-detail renderers. They contain no
 payloads. Resolve the bundle, prefab, material maps, dyes and fit rules from
 the installation's own ChaListData and default female preset.
 """
-from collections import OrderedDict
 from pathlib import Path
 import mmap
 import struct
 
 import msgpack
 
-from .assets import Archive
+from .assets import Archive, ArchiveCache
+from .checksums import file_digest
 from .card import Cursor, Invalid, digest, require, sections, unpack
 from .fit import base_rig, indices
 from .paint import Painter
@@ -89,29 +89,30 @@ class Compiler:
         self.painter = painter
         self.input_hashes = {}
         self.signatures = {}
-        self.books = OrderedDict()
+        self.books = ArchiveCache(192<<20)
         self.images = {}
         self.items = {}
         self.list_files = lists(root)
 
     def book(self, name):
-        if name not in self.books:
+        book = self.books.get(name)
+        if book is None:
             path = local_asset(self.root,name)
             self.signatures.setdefault(name,signature(path))
             # Main garment bundles can be hundreds of MiB. Uncompressed
             # UnityFS slices can reference read-only mapped pages directly.
             with path.open("rb") as stream:
                 data = mmap.mmap(stream.fileno(),0,access=mmap.ACCESS_READ)
-            sha = digest(data)
+                # The embedded runtime's native SHA-256 provider accepts a
+                # file stream without copying a whole read-only mapping.
+                sha = file_digest(stream)
             require(self.input_hashes.setdefault(name,sha)==sha, "建库时原版文件发生变化，请重试")
             try:
-                self.books[name] = Archive(data,local=True,identity=("stock",name),painter=self.painter)
+                book = Archive(data,local=True,identity=("stock",name),painter=self.painter)
             except (Invalid,ValueError,struct.error) as e:
                 raise Invalid("无法读取 KK 原版包 abdata/"+name+"，请检查版本和文件完整性。"+str(e)) from e
-            while len(self.books)>3:
-                self.books.popitem(last=False)
-        self.books.move_to_end(name)
-        return self.books[name]
+            self.books.put(name,book)
+        return book
 
     def scan(self):
         for name in self.list_files:

@@ -4,6 +4,7 @@ import io
 import os
 from pathlib import PurePosixPath
 import re
+import time
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile, BadZipFile
 
@@ -35,7 +36,16 @@ def _bodydefs(xml):
 
 
 def _scan(path,stat):
-    with ZipFile(path) as z:
+    source=path
+    if stat[0]<=8192:
+        # On tiny packs, one bounded read serves the ZIP footer, directory
+        # and manifest. Still let ZipFile check the member and CRC.
+        with path.open("rb") as stream:
+            raw=stream.read(8193)
+        if len(raw)!=stat[0]:
+            raise OSError("zipmod changed during indexing")
+        source=io.BytesIO(raw)
+    with ZipFile(source) as z:
         require(len(z.filelist)<=60000,"MOD 文件数量异常")
         xml,guid,version = manifest(z)
         require(0<len(guid)<=256 and len(version)<128,"MOD GUID 或版本无效")
@@ -173,46 +183,99 @@ def _header(job):
     return None
 
 
-def _headers(root,hints,report):
+def _read_group(batch):
+    return [(key, _header(job)) for key, job in batch]
+
+
+def _batches(changes, collect):
+    """Probe the disk with real work once. Keep two readers on fast/serial disks."""
+    if len(changes)<64:
+        collect(changes,map,8)
+        return 1
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as pair:
+        if len(changes)<512:
+            collect(changes,pair.map,8)
+            return 2
+        # Old USB devices and on-access scanners can stall each open for
+        # tens of milliseconds. A seek-bound disk may get *slower* with extra
+        # workers. Only keep them if a like-sized batch actually speeds up.
+        elapsed = collect(changes[:128],pair.map,8)
+        if elapsed<.25:
+            collect(changes[128:],pair.map,8)
+            return 2
+        with ThreadPoolExecutor(max_workers=4) as trial:
+            if collect(changes[128:256],trial.map,1) < elapsed*.85:
+                collect(changes[256:],trial.map,1)
+                return 4
+        collect(changes[256:],pair.map,1)
+        return 2
+
+
+def _headers(root,hints,report,checkpoint=None):
+    started = time.perf_counter()
     files,paths,changes = {},{},[]
-    for i,(path,stat) in enumerate(candidates(root)):
+    for i,(path,stat,key) in enumerate(candidates(root, with_keys=True)):
         if i and i%800==0:
             report(17,f"正在核对本机 MOD 文件 · 已检查 {i} 个")
         if not 0<stat[0]<=2<<30:
             continue
-        key=path.relative_to(root).as_posix()
         paths[key]=path
         meta=hints.get(key)
         if isinstance(meta,dict) and meta.get("stat")==stat:
             if meta.get("excluded") is True:
                 files[key]=meta
                 continue
-            if {"guid","version","bodies","label","bundles","moves"}<=meta.keys():
+            if (isinstance(meta.get("guid"),str) and isinstance(meta.get("version"),str)
+                    and isinstance(meta.get("bodies"),dict) and isinstance(meta.get("label"),str)
+                    and isinstance(meta.get("bundles"),list) and isinstance(meta.get("moves"),list)
+                    and ("ids" not in meta or isinstance(meta["ids"],list))):
                 # The optional reverse lookup can add 'ids' to this record.
                 files[key]=meta if "ids" in meta else meta.copy()
                 continue
         changes.append((key,(path,stat)))
 
-    def collect(worker):
-        for start in range(0,len(changes),256):
-            batch=changes[start:start+256]
-            if len(changes)>=256:
-                report(17,f"正在读取新增或变动的 MOD 清单 · {start} / {len(changes)}")
-            for (key,_),meta in zip(batch,worker(_header,(job for _,job in batch)),strict=True):
-                if meta is not None:
-                    files[key]=meta
-    if len(changes)>=64:
-        # Bound both the outstanding work and the number of open archives.
-        # Consume results in directory order so a tie cannot switch providers.
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            collect(pool.map)
-    else:
-        collect(map)
-    return files,paths,len(changes)
+    resumed = 0
+    if checkpoint:
+        resumed = len(checkpoint.restored.intersection(files))
+        checkpoint.stats.update(found=len(paths), resumed=resumed)
+        checkpoint.stats["scanned"]+=len(changes)
+    count = len(changes)
+    if resumed:
+        report(17,f"正在续建 MOD 索引 · 已恢复 {resumed} 个 · 还需读取 {count} 个")
+
+    done = 0
+    last = 0.
+    def collect(jobs,worker,width):
+        nonlocal done,last
+        then=time.perf_counter()
+        for offset in range(0,len(jobs),256):
+            batch=jobs[offset:offset+256]
+            groups=(batch[n:n+width] for n in range(0,len(batch),width))
+            for rows in worker(_read_group,groups):
+                for key,meta in rows:
+                    if meta is not None:
+                        files[key]=meta
+                        if checkpoint:
+                            checkpoint.record(key,meta)
+                done+=len(rows)
+                now=time.monotonic()
+                if count>=64 and (done==count or now-last>=.45):
+                    report(17,f"正在读取新增或变动的 MOD 清单 · {done} / {count} · 已复用 {len(paths)-count} 个")
+                    last=now
+        return time.perf_counter()-then
+
+    readers = _batches(changes,collect) if count else 0
+    if checkpoint:
+        checkpoint.stats["readers"]=readers
+        checkpoint.flush()
+        elapsed = time.perf_counter()-started
+        checkpoint.stats["manifest_seconds"]=round(checkpoint.stats["manifest_seconds"]+elapsed,4)
+    return files,paths,count
 
 
-def resolve(root,info,hints,report,*,abdata=None,untagged=()):
+def resolve(root,info,hints,report,*,abdata=None,untagged=(),checkpoint=None):
     """Index manifest headers once per root, re-hash all used zipmods every run."""
     refs = info["references"]
     body = info["body_guid"]
@@ -220,7 +283,7 @@ def resolve(root,info,hints,report,*,abdata=None,untagged=()):
     if not refs and stock and not untagged:
         refs["body"]=dict(guid="stock",field="BodyGUID",id=body,category=-1)
         return {},{},None,0
-    files,entries,loaded = _headers(root,hints,report)
+    files,entries,loaded = _headers(root,hints,report,checkpoint)
     by_guid,owners = {},[]
     for key,path in entries.items():
         meta=files.get(key)
@@ -244,6 +307,12 @@ def resolve(root,info,hints,report,*,abdata=None,untagged=()):
                     loaded += 1
                 except (ValueError,OSError,BadZipFile,UnicodeError,csv.Error,RuntimeError):
                     return set()
+                if checkpoint:
+                    checkpoint.stats["lists"]+=1
+                    checkpoint.record(path.relative_to(root).as_posix(),meta)
+                    done=checkpoint.stats["lists"]
+                    if done%128==0:
+                        report(18,f"正在补查旧卡的 MOD 物品编号 · 本次已读 {done} 个包")
             catalogs[path] = set(meta["ids"])
         return catalogs[path]
 
@@ -277,26 +346,47 @@ def resolve(root,info,hints,report,*,abdata=None,untagged=()):
             requested["BodyGUID="+body]=dict(label="自定义身体",version="")
     selected,paths,bad,issues = {},{},{},[]
     dependencies=set()
-    for guid,wish in sorted(requested.items()):
+    def choose(item):
+        # Candidates of the same GUID compete in their original order. Nothing
+        # is shared between workers except immutable inputs and the read-only
+        # index. Merge their results on the caller thread, in sorted GUID order.
+        guid,wish=item
+        wrong=set()
+        errors=[]
         versions = sorted(by_guid.get(guid,[]),key=lambda x:_version(x[1]["version"]),reverse=True)
         for path,meta in versions:
             if wish["version"] and wish["version"]!=meta["version"]:
-                bad.setdefault(guid,set()).add(meta["version"])
+                wrong.add(meta["version"])
                 continue
             if body_owner==guid and body not in meta["bodies"]:
                 continue
             try:
                 local=set()
                 hit = _candidate(path,meta,ids.get(guid,set()),local)
-                dependencies.update(local)
             except (ValueError,KeyError,OSError,BadZipFile,ET.ParseError,csv.Error,RuntimeError) as exc:
-                issues.append((guid,str(exc)[:160]))
+                errors.append((guid,str(exc)[:160]))
                 continue
+            return guid,wrong,errors,(path,meta,hit,local)
+        return guid,wrong,errors,None
+
+    ordered=sorted(requested.items())
+    if len(ordered)>=3:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            results=list(pool.map(choose,ordered))
+    else:
+        results=map(choose,ordered)
+    for guid,wrong,errors,match in results:
+        if wrong:
+            bad[guid]=wrong
+        issues.extend(errors)
+        if match:
+            path,meta,hit,local=match
+            dependencies.update(local)
             selected[guid]=hit
             paths[guid]=path
             if body_owner==guid:
                 info["_parts"]["body_source"]=meta["bodies"][body]
-            break
     if requested.keys()!=selected.keys():
         details={guid:message for guid,message in reversed(issues)}
         error = MissingMods(root,requested,selected,bad,details)

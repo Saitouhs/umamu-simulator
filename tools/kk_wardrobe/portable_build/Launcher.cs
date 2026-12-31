@@ -20,7 +20,7 @@ namespace KKPortable
         readonly Timer timer = new Timer { Interval=120 };
         readonly Timer idle = new Timer { Interval=650 };
         readonly TextBox detail = new TextBox();
-        bool indexing, queued;
+        bool indexing, queued, watching;
         readonly TextBox mods = new TextBox(), card = new TextBox();
         readonly Button browse = new Button(), pick = new Button(), run = new Button();
         readonly Button output = new Button(), preview = new Button();
@@ -317,7 +317,7 @@ namespace KKPortable
         void BeginConversion(object sender,EventArgs e) {
             idle.Stop();
             if(worker!=null) {
-                if(indexing && File.Exists(Clean(card))) {
+                if(indexing && Local(Clean(card))) {
                     queued=true;
                     run.Enabled=false;
                     pick.Enabled=false;
@@ -331,15 +331,14 @@ namespace KKPortable
             try {
                 Details("");
                 string m=Clean(mods),p=Clean(card);
-                if(!ValidInstall(m)){Error("请选择含有 abdata 的 Koikatu 安装目录。");return;}
-                if(!indexOnly && (!Local(p) || !File.Exists(p))){Error("请选择本机角色卡 PNG 原文件。");return;}
-                LoadPortrait();
+                if(!Local(m)){Error("请选择含有 abdata 的 Koikatu 安装目录。");return;}
+                if(!indexOnly && (!Local(p) || !p.EndsWith(".png",StringComparison.OrdinalIgnoreCase))){Error("请选择本机角色卡 PNG 原文件。");return;}
                 if(!File.Exists(Python)||!File.Exists(Path.Combine(home,"Runtime","Lib","portable","library.py"))) {
                     Error("缺少便携运行库。请完整解压压缩包后再启动。");return;
                 }
                 Directory.CreateDirectory(Data);
                 ticket=Guid.NewGuid().ToString("N").Substring(0,16);
-                indexing=indexOnly;queued=false;
+                indexing=indexOnly;queued=false;watching=false;
                 Busy(true);bar.Value=1;
                 status.ForeColor=gray;
                 status.Text="正在检查这套 KK 的原版库…";
@@ -367,6 +366,9 @@ namespace KKPortable
                     if(Str(data,"ticket")!=ticket)throw new InvalidDataException("进度编号无效");
                     bar.Value=Convert.ToInt32(data["percent"]);
                     status.Text=Str(data,"message");
+                    if(viewer && !indexing && !watching && Str(data,"state")=="working" && data.ContainsKey("preview")) {
+                        watching=LaunchViewer(Q("--kk-watch="+ticket)+" "+Q("--kk-worker="+worker.Id));
+                    }
                     if(Str(data,"state")=="error") { Finish();Error(status.Text);return; }
                     if(Str(data,"state")=="ready") {
                         var lib=(Dictionary<string,object>)data["library"];
@@ -398,7 +400,7 @@ namespace KKPortable
                         help.SetToolTip(status,"资源已保存到 "+ result);
                         try { File.WriteAllText(Settings,json.Serialize(new {kk_root=Clean(mods),card=Clean(card)}),new UTF8Encoding(false)); }
                         catch(IOException) {}
-                        if(viewer)OpenPreview(this,EventArgs.Empty);
+                        if(viewer && !watching)OpenPreview(this,EventArgs.Empty);
                         return;
                     }
                 }
@@ -414,13 +416,20 @@ namespace KKPortable
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
         void OpenPreview(object sender,EventArgs e) {
             if(!viewer || !Directory.Exists(result))return;
+            LaunchViewer(Q("--kk-package="+result));
+        }
+        bool LaunchViewer(string request) {
             string log=Path.Combine(Data,"Status",ticket+".godot.log");
             var proc=new ProcessStartInfo(Godot,"--path "+Q(Project)+" --log-file "+Q(log)+" --audio-driver Dummy -- "+
                 Q("--kk-tool="+home)+" "+
-                Q("--kk-package="+result)+" "+Q("--kk-root="+Clean(mods))+" "+Q("--kk-card="+Clean(card))) {
+                request+" "+Q("--kk-root="+Clean(mods))+" "+Q("--kk-card="+Clean(card))) {
                 UseShellExecute=false,WorkingDirectory=Project,WindowStyle=IsWindowVisible(Handle)?ProcessWindowStyle.Normal:ProcessWindowStyle.Hidden
             };
-            try { Process.Start(proc); } catch(Exception ex) { Error("资源已生成，试衣间启动失败。"+ex.Message); }
+            try { using(var started=Process.Start(proc))return started!=null; }
+            catch(Exception ex) {
+                if(worker==null)Error("资源已生成，试衣间启动失败。"+ex.Message);
+                return false;
+            }
         }
     }
     internal static class Program

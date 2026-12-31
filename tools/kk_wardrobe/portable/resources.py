@@ -3,7 +3,7 @@ from collections import OrderedDict
 import mmap
 from zipfile import ZipFile, BadZipFile
 
-from .assets import Archive, TextureNotFound
+from .assets import Archive, ArchiveCache, TextureNotFound
 from .checksums import file_digest
 from .card import Invalid, digest, reference, require
 from .catalog import local_asset, signature
@@ -15,7 +15,8 @@ def present(value):
 
 
 class UnqualifiedResource(Invalid):
-    def __init__(self,category,number,candidates=None):
+    def __init__(self,category,number,candidates=None,*,location=""):
+        self.location=location
         self.category,self.number = category,number
         self.candidates = list(candidates or ())
         tag = f"{category}/{number}"
@@ -23,6 +24,8 @@ class UnqualifiedResource(Invalid):
             message = f"原卡未保存 {tag} 的 MOD 标识，本机有多个候选包 · "+"、".join(self.candidates)
         else:
             message = f"缺少资源 {tag}，原卡未写入 MOD 标识"
+        if location:
+            message="资源预检 · "+location+" · "+message
         super().__init__(message+"。请在 KK 中核对后另存带有 MOD 信息的原卡")
 
 
@@ -31,16 +34,21 @@ class Resources:
         self.painter=painter
         self.root,self.db,self.info,self.files = root,db,info,files
         self.members,self.rows,self.used,self.provenance = {},{},{},{}
-        self.books=OrderedDict()
+        self.books=ArchiveCache()
+        self.archives=OrderedDict()
+        self.sizes={}
         self.serial=0
         for guid,path in files.items():
             names={}
+            self.sizes[guid]={}
             with ZipFile(path) as z:
-                for n in z.namelist():
+                for entry in z.infolist():
+                    n=entry.filename
                     if n.lower().endswith((".unity3d",".png")):
                         key=relative(n)
                         require(key not in names,"MOD 包内同名文件 "+n)
                         names[key]=n
+                        self.sizes[guid][key]=entry.file_size
                 for (cat,num),row in _rows(z):
                     self.rows[guid,cat,num] = row
             self.members[guid]=names
@@ -78,7 +86,7 @@ class Resources:
         require(row is not None,f"资源清单缺少 {cat}/{i}  ·  {guid}")
         return dict(row,_guid=guid,_category=cat)
 
-    def book(self,filename,guid="stock"):
+    def provider(self,filename,guid):
         filename=relative(filename)
         key="abdata/"+filename
         if key not in self.members.get(guid,{}):
@@ -92,10 +100,49 @@ class Resources:
                 require(guid=="stock" or (self.root/filename).is_file(),
                         "MOD "+guid+" 引用的共享文件未找到 · abdata/"+filename)
                 guid="stock"
+        return guid,filename
+
+    def check_bundle(self,filename,guid):
+        guid,filename=self.provider(filename,guid)
+        self.books.expect((guid,filename))
+        if guid=="stock":
+            local_asset(self.root,filename)
+        else:
+            key="abdata/"+filename
+            require(0<self.sizes[guid][key]<=384<<20,
+                    "MOD 资源缺失或大小异常 "+guid+" · "+filename)
+
+    @staticmethod
+    def prefab_name(row):
+        require(present(row.get("MainAB")) and present(row.get("MainData")),
+                "预制体缺失 "+row.get("Name",""))
+        return row["MainAB"],row["_guid"]
+
+    def check_asset(self,row):
+        self.check_bundle(*self.prefab_name(row))
+
+    def _member(self,guid,name,limit):
+        # Reuse central directories, never keep a source handle past this job.
+        if guid not in self.archives:
+            if len(self.archives)>=12:
+                self.archives.popitem(last=False)[1].close()
+            self.archives[guid]=ZipFile(self.files[guid])
+        self.archives.move_to_end(guid)
+        raw=member(self.archives[guid],name,limit)
+        self.provenance.setdefault(guid,{})[name]=digest(raw)
+        return raw
+
+    def close(self):
+        while self.archives:
+            self.archives.popitem()[1].close()
+        self.books.clear()
+
+    def book(self,filename,guid="stock"):
+        guid,filename=self.provider(filename,guid)
         identity=guid,filename
-        if identity in self.books:
-            self.books.move_to_end(identity)
-            return self.books[identity]
+        book=self.books.get(identity)
+        if book is not None:
+            return book
         if guid=="stock":
             path=local_asset(self.root,filename)
             stat=signature(path)
@@ -103,24 +150,17 @@ class Resources:
             with path.open("rb") as stream:
                 raw=mmap.mmap(stream.fileno(),0,access=mmap.ACCESS_READ)
         else:
-            name=self.members[guid][key]
-            with ZipFile(self.files[guid]) as z:
-                raw=member(z,name,384<<20)
-            self.provenance.setdefault(guid,{})[name]=digest(raw)
+            raw=self._member(guid,self.members[guid]["abdata/"+filename],384<<20)
         try:
             book=Archive(raw,local=guid=="stock",identity=identity,painter=self.painter,
                          notes=self.info.setdefault("approximations",[]))
         except (Invalid,ValueError,IndexError,OverflowError,KeyError) as exc:
             raise Invalid("无法解析 "+guid+" / "+filename+" · "+str(exc)) from exc
         self.serial+=1
-        self.books[identity]=book
-        while len(self.books)>5:
-            self.books.popitem(last=False)
-        return book
+        return self.books.put(identity,book)
 
     def asset(self,row):
-        require(present(row.get("MainAB")) and present(row.get("MainData")),"预制体缺失 "+row.get("Name",""))
-        return self.book(row["MainAB"],row["_guid"])
+        return self.book(*self.prefab_name(row))
 
     def image(self,row,field):
         field_ab={"ColorMaskTex":"ColorMaskAB","ColorMask02Tex":"ColorMask02AB"}.get(field,field+"AB")
@@ -140,9 +180,7 @@ class Resources:
             name=self.members.get(guid,{}).get(key)
             if name:
                 from .png_image import decode
-                with ZipFile(self.files[guid]) as z:
-                    raw=member(z,name,96<<20)
-                self.provenance.setdefault(guid,{})[name]=digest(raw)
+                raw=self._member(guid,name,96<<20)
                 return decode(raw,painter=self.painter,label=guid+" · "+name,
                               notes=self.info.setdefault("approximations",[]))
             # Preserve an explicitly supplied local PNG or bundle. Never pick
@@ -159,6 +197,7 @@ class Resources:
         return book.image(row[field],with_space=True)
 
     def finish(self):
+        self.close()
         for name,st in self.used.items():
             require(signature(local_asset(self.root,name))==st,"转换期间原版资源发生变化 "+name)
         for guid,path in self.files.items():

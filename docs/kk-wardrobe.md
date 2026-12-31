@@ -64,11 +64,35 @@ Windows x64 下，选择本机 Koikatu 根目录和原始角色卡 PNG，即可�
 | `user://kk-cast-v1.json` | 模拟器的本地角色和 NPC 绑定。原始路径供再次选卡使用，包被移动时须恢复路径或重新绑定。 |
 | `user://kk-wardrobe-source.json` | Godot 最近一次成功读卡的来源和工具目录。 |
 
+#### 再次打开同一张卡
+
+更新转换器后，首次正常读卡会生成与当前代码匹配的新包。已有的离线包和绑定仍保留。
+
+正常读卡时，Godot 用本机工具目录、KK 根目录和卡片路径查找上次成功的按需包。工具代码、快照指针、回执摘要和包内文件通过本地检查后，界面显示「缓存预览」。可以转动角色、调整已加载的服装和试穿现成的预设。此时的画面来自上次转换，后台仍在核对当前 PNG、原版资源和所用 MOD 的版本、清单及整包 SHA-256。
+
+核对一致后，试穿草稿和视角保留，保存、绑定、换卡及补套操作开放。原卡或所用资源变化时，旧预览撤下，重新载入有效版本。失败时显示原因，已有角色和绑定保留原状。关闭程序不会自动确认绑定。需要脱机使用时，仍可显式选择「打开上次缓存」。
+
+#### 首次索引与中断恢复
+
+第一次需要 MOD 时才扫描对应目录。变动包达到 512 个时，先用两路读取 128 个清单。若耗时达到 0.25 秒，再用四路读取下一批。第二批耗时缩短超过 15%才对其余文件沿用四路。需要校验的 MOD 达到三个时，最多同时校验三个不同 GUID，同一 GUID 的版本筛选和回退顺序保持不变。
+
+清单和旧卡编号查询按批保留进度，文件为 `Data/Index/mods-*.resume`。中断后用相同工具和目录正常读卡即可续建。程序会重新枚举目录，重读新增、改名和变动的包，忽略移除的文件及损坏或未写完的记录。选中的 MOD 仍须重查并计算整包摘要。索引成功写入后，进度文件会被移除。未完成的原版建库和单张卡的绘制仍须重新执行。
+
+`--reindex` 会主动放弃旧索引提示和已有断点，适合替换文件后保留全部时间、大小及文件标识的情况。日常续建请省略它。完成事件的 `mod_index` 包含目录文件数 `found`、匹配断点的数量 `resumed`、需重新读清单的数量 `scanned`、新增反查的清单数量 `lists` 和最后一轮扫描采用的并发数 `readers`。`manifest_seconds` 统计目录枚举、读取变动清单和写入断点的用时，不含最终汇总文件写入、旧编号反查和所用包的完整摘要。纯原版卡无需扫描时这些值可以为零。
+
+转换器在开始绘制前核对本次要生成的身体、头发、衣物和饰品编号及必需的模型包。缺少来源或存在多个候选时，会标出搭配和对应槽位。可选材质、嵌入贴图、网格格式与挂点仍在读取实际内容时验证。单次任务内优先保留重复引用的资源包和预制体目录，内存紧张时先释放可重新解压的数据页。不同任务不会共用原始 MOD 句柄。
+
+Windows 独立试衣间沿用桌面启动器发起的同一个转换任务。复核缓存时，转换器通过 `Data/Status` 里含任务编号和进程号的临时文件标记自己还在运行。Windows 在进程结束时自动移除该文件。若无法创建标记，启动器等复核完成后再打开试衣间。
+
+性能排查时，`seconds` 记录转换器耗时，`preview_seconds` 仅记录子进程发出本地预览通知前的耗时。Godot 日志里的 `panel_ms` 从启动请求算到预览面板装配，`verified_ms` 记录界面收到完成结果并就绪的时间。实际第一帧还要计入绘制时间。
+
+#### 搭配和存储
+
 按需包记录已就绪的原卡搭配编号。再次选同一张卡会优先复用通过校验的最近衣柜。补充转换复用已有网格和贴图，出现新骨骼时扩展共用骨架。同名衣物骨骼的父级或初始姿势不一致时分别绑定。未改动的相同贴图在本次合成时只编码一次，大图使用快速无损 PNG 压缩，缓存可能稍大。每次扩展都会发布独立完整的目录，供先前的角色绑定和离线试穿继续使用。逐套打开七套时，旧包和新包会各自保存用到的部件。磁盘占用和累计等待时间可能超过一次完整导出。需要一次离线带走全部搭配时，可用下文的完整导出命令。
 
 离线打开已有包能使用已转换部分。补齐其他搭配还需要原始卡、原安装、匹配的转换器和该包所属的 `Data/Index`。更新工具、原卡或已用资源后若提示不匹配，请用新版工具重新读卡。请勿只移动绑定中的单个文件。
 
-`Data` 含个人路径和本机游戏资源，不要纳入源码或发布包。Windows 可批量读取文件标识和时间，文件系统不支持时退回逐文件读取。首次或大批量变更时以两个线程分批读取清单，按目录顺序处理结果。索引依据文件大小、修改和创建时间、文件标识判断是否重读清单。替换源文件后若保留了全部元数据，可用 `--reindex` 强制重建。按需包的查询索引缺失或损坏时，如果独立的包记录、资源和原始依赖仍能通过校验，重新读卡会修复索引。实际文件损坏时另建新包，保留原目录。程序不读取旧的 `stock.kkd`。
+`Data` 含个人路径和本机游戏资源，不要纳入源码或发布包。Windows 可批量读取文件标识和时间，文件系统不支持时退回逐文件读取。首次或大批量变更时以两个线程分批读取清单，按目录顺序处理结果。索引依据文件大小、修改和创建时间、文件标识判断是否重读清单。按需包的查询索引缺失或损坏时，如果独立的包记录、资源和原始依赖仍能通过校验，重新读卡会修复索引。实际文件损坏时另建新包，保留原目录。程序不读取旧的 `stock.kkd`。
 
 ### 从旧版本更新
 
@@ -95,7 +119,7 @@ if ($first.state -eq 'ready' -and $first.coordinates -gt 1) {
 }
 ```
 
-在便携目录使用命令行时，`--index-only` 只建库，`--rebuild` 忽略已有角色包，`--mods` 可显式指定独立 MOD 目录。普通用户可省略 `--mods`。失败时退出码 2 表示输入或依赖问题，`missing_mods` 的 `missing` 列表给出具体原因。
+在便携目录使用命令行时，`--index-only` 仅处理 KK 原版库，`--rebuild` 忽略已有角色包，`--mods` 可显式指定独立 MOD 目录。普通用户可省略 `--mods`。失败时退出码 2 表示输入或依赖问题，`missing_mods` 的 `missing` 列表给出具体原因。使用进度 JSON 的第三方界面只能把 `working.preview` 当作临时预览。收到 `superseded` 或错误应撤下旧预览，仅在同一任务返回 `state=ready` 且包标识及摘要匹配后允许绑定。
 
 ```powershell
 .\Runtime\python.exe -I -B -X utf8 -m portable --kk-root "$env:KK_ROOT" --index-only
@@ -120,12 +144,17 @@ python -B "$build/verify_cards.py" --zip ../KK-Converter.zip --work ../CleanQA -
 python -B "$build/verify_cards.py" --zip ../KK-Converter.zip --work ../OtherQA --kk-root "$env:KK_OTHER" --cards "$env:STOCK_CARD" --expect-missing "$env:MOD_CARD"
 ```
 
-Godot 的测试参数须放在 `--` 后面。每个独立场景使用新的、可写的 `KK_EVIDENCE` 目录。下例第一项在完整导出包上核对全部搭配和各槽显隐。第二项使用有两套以上搭配的卡和单独的测试转换器，检查首套、补套、回切、快捷键、书签和 NPC 绑定恢复。末项实际通过菜单信号调用便携工具，三张原卡摘要必须不同。校园测试需要原项目的导入缓存。
+首次导入后，`game/tests/wardrobe/` 下的测试脚本应已配有同名 `.gd.uid` 文件。Godot 生成的 `.godot/` 目录只保留在本机。
+
+窗口回归需要同时检查测试断言、引擎日志和进程退出码。按需测试结束时先释放临时角色，等待绘制完成后再退出。
+
+Godot 的测试参数须放在 `--` 后面。每个独立场景使用新的、可写的 `KK_EVIDENCE` 目录。下例第一项在完整导出包上核对全部搭配和各槽显隐。第二项使用有两套以上搭配的卡和单独的测试转换器，检查首套、补套、回切、快捷键、书签和 NPC 绑定恢复。第三项使用还有未转换搭配的按需包，检查缓存预览、确认、取消和失效后的恢复。末项实际通过菜单信号调用便携工具，三张原卡摘要必须不同。校园测试需要原项目的导入缓存。
 
 ```powershell
 $tests = 'res://game/tests/wardrobe'
 & $env:GODOT --headless --path . --script "$tests/check-general-card.gd" -- --wardrobe-test "--kk-package=$env:KK_PACKAGE" "--expected-card=$env:KK_CARD"
 & $env:GODOT --headless --path . --script "$tests/check-on-demand.gd" -- --wardrobe-test --rebuild "--kk-root=$env:KK_ROOT" "--kk-tool=$env:KK_WARDROBE_HOME" "--kk-card=$env:KK_CARD"
+& $env:GODOT --headless --path . --script "$tests/check-cache-preview.gd" -- --wardrobe-test "--kk-package=$env:KK_CURRENT_PACKAGE"
 $options = @('--wardrobe-test','--live-convert',"--kk-tool=$env:KK_WARDROBE_HOME","--kk-root=$env:KK_ROOT","--card0=$env:CARD_A","--card1=$env:CARD_B","--card2=$env:CARD_C")
 & $env:GODOT --headless --path . --script "$tests/check-bindings.gd" -- @options
 & $env:GODOT --headless --path . --script "$tests/check-bindings.gd" -- @options --resume-test
